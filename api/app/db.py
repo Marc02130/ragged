@@ -24,6 +24,11 @@ def configure_engine(url: str | None = None) -> None:
 configure_engine()
 
 
+def pool_exhausted() -> bool:
+    capacity = settings.DB_POOL_SIZE + settings.DB_MAX_OVERFLOW
+    return engine.pool.checkedout() >= capacity
+
+
 def get_db() -> Generator[Session, None, None]:
     session = SessionLocal()
     try:
