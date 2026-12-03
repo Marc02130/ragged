@@ -44,8 +44,10 @@ services:
 
   web:
     build: ./web
+    # Plain HTTP and COOKIE_SECURE=false: keep this on loopback. Reach it from
+    # other machines only through a TLS proxy, with COOKIE_SECURE=true.
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     depends_on:
       api:
         condition: service_healthy

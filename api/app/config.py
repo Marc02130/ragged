@@ -1,5 +1,27 @@
+import ipaddress
+from urllib.parse import urlsplit
+
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def is_loopback_host(hostname: str | None) -> bool:
+    if not hostname:
+        return False
+    hostname = hostname.strip("[]").rstrip(".").lower()
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
+def _origin_is_loopback(origin: str) -> bool:
+    try:
+        return is_loopback_host(urlsplit(origin).hostname)
+    except ValueError:
+        return False
 
 
 class Settings(BaseSettings):
@@ -58,6 +80,19 @@ class Settings(BaseSettings):
             raise ValueError("CORS_ORIGINS must not contain *")
         if len(self.JWT_SECRET) < 32:
             raise ValueError("JWT_SECRET must be at least 32 characters")
+        return self
+
+    @model_validator(mode="after")
+    def require_secure_cookie_off_loopback(self) -> "Settings":
+        if self.COOKIE_SECURE:
+            return self
+        remote = [o for o in self.public_origin_list if not _origin_is_loopback(o)]
+        if remote:
+            raise ValueError(
+                "COOKIE_SECURE=false sends the session cookie in cleartext; "
+                "PUBLIC_ORIGINS may only list loopback origins unless "
+                f"COOKIE_SECURE=true behind TLS (got {', '.join(remote)})"
+            )
         return self
 
     @property

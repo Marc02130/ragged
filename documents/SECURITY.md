@@ -8,6 +8,10 @@ RAGged is a self-hosted, cookie-authenticated application. Security depends on F
 - Sessions are HS256 JWTs in an HTTP-only, `SameSite=Lax` cookie.
 - The default session lifetime is seven days.
 - Production HTTPS deployments must set `COOKIE_SECURE=true`.
+- With `COOKIE_SECURE=false` the cookie travels in cleartext, so the app is
+  local-only: Compose publishes `127.0.0.1:8080`, startup rejects
+  non-loopback `PUBLIC_ORIGINS`, and register/login through nginx on a
+  non-loopback host name return `403`.
 - `JWT_SECRET` must be unique and at least 32 characters.
 
 See [AUTH_SYSTEM.md](AUTH_SYSTEM.md) for the complete flow.
@@ -50,7 +54,7 @@ Document embeddings are generated locally by default.
 
 ## Network and deployment
 
-The base Compose file publishes only nginx on port `8080`; FastAPI and PostgreSQL remain on the internal network. Put TLS in front of nginx and avoid publishing the database port.
+The base Compose file publishes only nginx on `127.0.0.1:8080`; FastAPI and PostgreSQL remain on the internal network. Put TLS in front of nginx and avoid publishing the database port.
 
 `/api/health` is unauthenticated liveness. `/api/ready` is unauthenticated readiness and performs a database query; neither returns credentials or database details.
 

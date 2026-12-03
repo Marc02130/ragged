@@ -36,7 +36,7 @@ def test_health_returns_ok() -> None:
 
 def test_default_compose_publishes_only_8080() -> None:
     services = _compose()["services"]
-    assert services["web"]["ports"] == ["8080:80"]
+    assert services["web"]["ports"] == ["127.0.0.1:8080:80"]
     assert "ports" not in services["api"]
     assert "ports" not in services["db"]
 
@@ -70,7 +70,7 @@ def test_web_waits_for_api_healthy() -> None:
 def test_dev_overlay_only_publishes_api_8001() -> None:
     data = yaml.safe_load(COMPOSE_DEV.read_text())
     assert list(data["services"]) == ["api"]
-    assert data["services"]["api"] == {"ports": ["8001:8000"]}
+    assert data["services"]["api"] == {"ports": ["127.0.0.1:8001:8000"]}
 
 
 def test_nginx_body_timeout_and_forwarded_headers() -> None:

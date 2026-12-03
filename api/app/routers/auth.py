@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.auth_utils import (
     encode_token,
     hash_password,
+    require_session_transport,
     set_session_cookie,
     clear_session_cookie,
     verify_password,
@@ -18,7 +19,12 @@ from app.schemas import AuthCredentials, UserOut
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-@router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=UserOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_session_transport)],
+)
 def register(
     body: AuthCredentials, response: Response, session: Session = Depends(get_db)
 ) -> User:
@@ -34,7 +40,9 @@ def register(
     return user
 
 
-@router.post("/login", response_model=UserOut)
+@router.post(
+    "/login", response_model=UserOut, dependencies=[Depends(require_session_transport)]
+)
 def login(
     body: AuthCredentials, response: Response, session: Session = Depends(get_db)
 ) -> User:

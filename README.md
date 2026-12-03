@@ -32,7 +32,7 @@ Compose builds `DATABASE_URL` from `POSTGRES_*`. Do not set `DATABASE_URL`, `VIT
 | `XAI_API_KEY` | Optional operator fallback for Grok chat |
 | `ANTHROPIC_API_KEY` | Optional operator fallback for Claude chat |
 | `EMBEDDING_PROVIDER` | `local` (default) or `stub` (tests). Local = `all-MiniLM-L6-v2` (384-d) |
-| `COOKIE_SECURE` | `false` on HTTP. Set `true` behind TLS |
+| `COOKIE_SECURE` | `false` only for `http://localhost`. Set `true` behind TLS; required for any non-loopback `PUBLIC_ORIGINS` |
 | `PUBLIC_ORIGINS` | CSRF Origin allowlist. Default: `http://localhost:8080,http://localhost:3000` |
 | `CORS_ORIGINS` | Leave empty (CORS off). Do not set `*` |
 
@@ -120,7 +120,7 @@ Restore SQL with `docker compose exec -T db psql -U "$POSTGRES_USER" "$POSTGRES_
 
 ### TLS
 
-Compose v1 is HTTP on `:8080`. Put Caddy, Traefik, or a cloud load balancer in front; then set `COOKIE_SECURE=true` and `PUBLIC_ORIGINS` to the `https://` origin.
+Compose v1 is HTTP on `127.0.0.1:8080`, reachable only from the host itself, because the session cookie is not `Secure` over plain HTTP. Put Caddy, Traefik, or a cloud load balancer in front; then set `COOKIE_SECURE=true` and `PUBLIC_ORIGINS` to the `https://` origin. With `COOKIE_SECURE=false`, startup rejects non-loopback `PUBLIC_ORIGINS` and the API refuses sign-in through nginx on any non-loopback host name.
 
 ## What this app does not do
 
