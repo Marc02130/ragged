@@ -103,7 +103,7 @@ Parity with `ThreadList` + `CreateThreadModal`, minus the "deleted-and-archived-
 Parity with `DocumentUpload`, with validation on **both** picker and drop (fixes bug 9).
 
 - Allowed types: PDF, DOCX, TXT, RTF. Enforced by magic bytes on the server; the client also checks MIME + 10 MB as a UX filter.
-- Caps: 10 MB per file, 20 files per thread, 50 MB total per thread, 1 GB total per user (same numbers as `env.example`). Quota counts rows with `status IN ('processing','ready')` only (`failed` does not occupy a slot). nginx and Starlette both allow a **55 MB** request body so a 20-file / 50 MB thread upload is not 413’d by the proxy.
+- Caps: 10 MB per file, 20 files per thread, 50 MB total per thread, 1 GB total per user (same numbers as `env.example`). Quota counts every document row, `failed` included, until the user deletes it; a failed ingest removes its stored file but keeps its slot and bytes. nginx and Starlette both allow a **55 MB** request body so a 20-file / 50 MB thread upload is not 413’d by the proxy.
 - Upload is one multipart POST to `/api/threads/{id}/documents`, field `files`. If **any** file fails type or per-file size, the whole request is 413/415 **before writes**. After that, each file is processed independently; the response is `201` with a `Document[]` whose items are `ready` or `failed`. There is no separate vectorize job to poll.
 - List documents for the selected thread (metadata only: name, size, type, status, chunk_count, timestamps — **not** extracted text).
 - Original filename is a display field only. Storage path is a **relative** `{user_id}/{thread_id}/{uuid}{ext}` under `UPLOAD_ROOT` (fixes bug 10).
