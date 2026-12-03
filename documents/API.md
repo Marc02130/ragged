@@ -174,9 +174,18 @@ Content length is 1–8000 characters. Returns:
 The server controls rewrite, retrieval, provider model, temperature, and result limits. No cross-thread, model, temperature, or search-strategy request options are accepted.
 
 No retrieval results is a successful `200` containing a saved canned refusal.
-If retrieval succeeds but the selected provider has no usable user or operator
-key, the current implementation instead returns `200` with assistant content
+If retrieval succeeds but the selected provider has no usable key, the current
+implementation instead returns `200` with assistant content
 `Answer based on SOURCES.` and the retrieved sources attached.
+
+Operator environment keys are usable only by the account named in
+`OPERATOR_ACCOUNT_EMAIL`. When such a key is set and any other account has no
+key of its own for the selected provider, the request returns `403` before
+any provider call. Each rewrite, grading, and answer call is charged against
+the user's `LLM_REQUEST_BUDGET_PER_USER` and `LLM_TOKEN_BUDGET_PER_USER`
+(sum of `max_tokens`) for the current `LLM_BUDGET_WINDOW_SECONDS` window. A
+call that would exceed either limit is not sent and the request returns `429`
+with `Retry-After`.
 
 ## LLM settings
 
