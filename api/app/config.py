@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     MAX_UPLOAD_BODY_BYTES: int = 57_671_680
     UPLOAD_ROOT: str = "/data/uploads"
     BCRYPT_ROUNDS: int = 12
+    AUTH_MAX_INFLIGHT_PER_CLIENT: int = 8
+    AUTH_MAX_FAILED_LOGINS: int = 8
+    AUTH_FAILED_LOGIN_WINDOW_SECONDS: int = 900
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 5
 
