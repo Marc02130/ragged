@@ -56,11 +56,20 @@ def _refresh_document_count(session: Session, thread: Thread) -> None:
     thread.updated_at = _now()
 
 
+def _discard_file(relative: str) -> None:
+    try:
+        files_service.unlink_if_exists(relative)
+    except ValueError:
+        pass
+
+
 def _fail_document(session: Session, doc: Document, message: str) -> None:
     doc.status = "failed"
     doc.chunk_count = 0
     doc.error_message = message
     session.execute(delete(VectorChunk).where(VectorChunk.document_id == doc.id))
+    # Failed rows are outside every quota, so their bytes must not stay on disk.
+    _discard_file(doc.file_path)
 
 
 @router.get("/threads/{thread_id}/documents", response_model=list[DocumentOut])
@@ -104,10 +113,7 @@ def delete_document(
     session.delete(doc)
     _refresh_document_count(session, thread)
     session.commit()
-    try:
-        files_service.unlink_if_exists(relative)
-    except ValueError:
-        pass
+    _discard_file(relative)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -292,7 +298,9 @@ def _ingest_one(
     # it must not come back as `ready` without a new reservation.
     session.refresh(doc, with_for_update=True)
     if doc.status != "processing":
+        relative = doc.file_path
         session.rollback()
+        _discard_file(relative)
         return
     doc.content = text
     doc.status = "ready"
