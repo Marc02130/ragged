@@ -3,12 +3,13 @@ from __future__ import annotations
 import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 import bcrypt
 import jwt
-from fastapi import Response
+from fastapi import HTTPException, Request, Response
 
-from app.config import settings
+from app.config import is_loopback_host, settings
 from app.models import User
 
 _DUMMY_PASSWORD = "dummy-password-not-a-real-login"
@@ -40,6 +41,29 @@ def cookie_kwargs() -> dict:
         "samesite": "lax",
         "path": "/",
     }
+
+
+def _request_hostname(request: Request) -> str | None:
+    try:
+        return urlsplit(f"//{request.headers.get('host', '')}").hostname
+    except ValueError:
+        return None
+
+
+def require_session_transport(request: Request) -> None:
+    """Refuse to start a session the browser would carry in cleartext off-host.
+
+    nginx always sets X-Forwarded-Proto, so a proxied request without the
+    Secure flag must be addressed to a loopback host.
+    """
+    if settings.COOKIE_SECURE or "x-forwarded-proto" not in request.headers:
+        return
+    if not is_loopback_host(_request_hostname(request)):
+        raise HTTPException(
+            status_code=403,
+            detail="Sign-in over plain HTTP is limited to localhost. "
+            "Serve the app over TLS and set COOKIE_SECURE=true.",
+        )
 
 
 def set_session_cookie(response: Response, token: str) -> None:
