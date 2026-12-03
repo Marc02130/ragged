@@ -5,12 +5,14 @@ from sqlalchemy.orm import Session
 
 from app.auth_throttle import clear_login_attempts, password_hash_slot, reserve_login_attempt
 from app.auth_utils import (
-    encode_token,
+    end_session,
     hash_password,
     set_session_cookie,
     clear_session_cookie,
+    start_session,
     verify_password,
 )
+from app.config import settings
 from app.db import get_db
 from app.deps import get_current_user
 from app.models import User
@@ -36,7 +38,7 @@ def register(
         session.rollback()
         raise HTTPException(status_code=409, detail="Email already registered") from None
     session.refresh(user)
-    set_session_cookie(response, encode_token(user))
+    set_session_cookie(response, start_session(session, user))
     return user
 
 
@@ -54,12 +56,13 @@ def login(
         if not verify_password(body.password, user.password_hash if user else None) or user is None:
             raise HTTPException(status_code=401, detail="Invalid email or password")
     clear_login_attempts(session, email)
-    set_session_cookie(response, encode_token(user))
+    set_session_cookie(response, start_session(session, user))
     return user
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout(response: Response) -> None:
+def logout(request: Request, response: Response, session: Session = Depends(get_db)) -> None:
+    end_session(session, request.cookies.get(settings.COOKIE_NAME))
     clear_session_cookie(response)
 
 

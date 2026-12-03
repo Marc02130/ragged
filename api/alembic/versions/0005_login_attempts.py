@@ -1,13 +1,13 @@
 """login_attempts: per-email password check budget
 
-Revision ID: 0004_login_attempts
-Revises: 0003_local_embeddings
+Revision ID: 0005_login_attempts
+Revises: 0004_user_sessions
 """
 
 from alembic import op
 
-revision = "0004_login_attempts"
-down_revision = "0003_local_embeddings"
+revision = "0005_login_attempts"
+down_revision = "0004_user_sessions"
 branch_labels = None
 depends_on = None
 
