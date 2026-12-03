@@ -29,7 +29,7 @@ PUBLIC_ORIGINS=http://localhost:8080
 
 `docker-compose.yml` constructs `DATABASE_URL`; do not add it to `.env`. Do not add `VITE_*`, `NEXT_PUBLIC_*`, or Supabase variables.
 
-Optional operator-wide chat fallbacks are `OPENAI_API_KEY`, `XAI_API_KEY`, and `ANTHROPIC_API_KEY`. Users can instead enter keys in **API keys**.
+Optional operator chat keys are `OPENAI_API_KEY`, `XAI_API_KEY`, and `ANTHROPIC_API_KEY`. Only the account named in `OPERATOR_ACCOUNT_EMAIL` may use them; every other user enters keys in **API keys**. `LLM_REQUEST_BUDGET_PER_USER`, `LLM_TOKEN_BUDGET_PER_USER`, and `LLM_BUDGET_WINDOW_SECONDS` cap each user's chat-provider calls.
 
 ## Start
 

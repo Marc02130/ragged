@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
@@ -13,6 +15,11 @@ CHAT_MODELS = {
     "openai": settings.OPENAI_CHAT_MODEL,
     "xai": settings.XAI_CHAT_MODEL,
     "anthropic": settings.ANTHROPIC_CHAT_MODEL,
+}
+_ENV_KEYS = {
+    "openai": "OPENAI_API_KEY",
+    "xai": "XAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
 }
 
 
@@ -34,34 +41,60 @@ def get_or_create_settings(session: Session, user: User) -> UserLlmSettings:
     return row
 
 
-def configured_map(row: UserLlmSettings | None) -> dict[str, bool]:
+def is_operator(user: User) -> bool:
+    operator = settings.OPERATOR_ACCOUNT_EMAIL.strip().lower()
+    return bool(operator) and user.email.lower() == operator
+
+
+def _operator_key(provider: str) -> str | None:
+    env = getattr(settings, _ENV_KEYS[provider]) if provider in _ENV_KEYS else ""
+    return None if _is_placeholder(env) else env
+
+
+def operator_fallback_reserved(user: User) -> bool:
+    """True when an operator key exists that this account is not allowed to use."""
+    return not is_operator(user) and any(_operator_key(name) for name in PROVIDERS)
+
+
+def configured_map(row: UserLlmSettings | None, user: User) -> dict[str, bool]:
+    operator = is_operator(user)
     return {
-        "openai": bool(row and row.openai_key_enc) or not _is_placeholder(settings.OPENAI_API_KEY),
-        "xai": bool(row and row.xai_key_enc) or not _is_placeholder(settings.XAI_API_KEY),
-        "anthropic": bool(row and row.anthropic_key_enc)
-        or not _is_placeholder(settings.ANTHROPIC_API_KEY),
+        name: bool(row and getattr(row, f"{name}_key_enc"))
+        or (operator and _operator_key(name) is not None)
+        for name in PROVIDERS
     }
 
 
-def resolve_key(row: UserLlmSettings | None, provider: str) -> str | None:
-    enc = None
-    env = ""
-    if provider == "openai":
-        enc = row.openai_key_enc if row else None
-        env = settings.OPENAI_API_KEY
-    elif provider == "xai":
-        enc = row.xai_key_enc if row else None
-        env = settings.XAI_API_KEY
-    elif provider == "anthropic":
-        enc = row.anthropic_key_enc if row else None
-        env = settings.ANTHROPIC_API_KEY
+def resolve_key(row: UserLlmSettings | None, provider: str, user: User) -> str | None:
+    if provider not in PROVIDERS:
+        return None
+    enc = getattr(row, f"{provider}_key_enc") if row else None
     if enc:
         plain = decrypt_secret(enc)
         if not _is_placeholder(plain):
             return plain
-    if env and not _is_placeholder(env):
-        return env
+    if is_operator(user):
+        return _operator_key(provider)
     return None
+
+
+@dataclass(frozen=True)
+class ChatCredential:
+    user_id: UUID
+    provider: str
+    model: str
+    key: str = field(repr=False)
+
+
+def resolve_chat_credential(session: Session, user: User) -> ChatCredential | None:
+    row = get_or_create_settings(session, user)
+    provider = row.chat_provider
+    key = resolve_key(row, provider, user)
+    if key is None:
+        return None
+    return ChatCredential(
+        user_id=user.id, provider=provider, model=CHAT_MODELS[provider], key=key
+    )
 
 
 def apply_update(
@@ -86,7 +119,7 @@ def apply_update(
         if chat_provider not in PROVIDERS:
             raise ValueError("invalid chat_provider")
         row.chat_provider = chat_provider
-    flags = configured_map(row)
+    flags = configured_map(row, user)
     if not flags.get(row.chat_provider):
         if chat_provider is not None:
             raise ValueError(f"no API key configured for {chat_provider}")

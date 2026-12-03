@@ -27,7 +27,7 @@ def get_llm_settings(
 ) -> LlmSettingsOut:
     row = llm_keys.get_or_create_settings(session, user)
     session.commit()
-    return _to_out(row, llm_keys.configured_map(row))
+    return _to_out(row, llm_keys.configured_map(row, user))
 
 
 @router.put("/llm", response_model=LlmSettingsOut)
@@ -47,4 +47,4 @@ def put_llm_settings(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    return _to_out(row, llm_keys.configured_map(row))
+    return _to_out(row, llm_keys.configured_map(row, user))
