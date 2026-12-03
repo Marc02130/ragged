@@ -3,7 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth_throttle import clear_login_attempts, password_hash_slot, reserve_login_attempt
+from app.auth_throttle import clear_login_attempts, password_hash_slot, record_failed_login
 from app.auth_utils import (
     end_session,
     hash_password,
@@ -51,10 +51,10 @@ def login(
 ) -> User:
     email = body.email.lower()
     with password_hash_slot(request):
-        reserve_login_attempt(session, email)
         user = session.scalar(select(User).where(User.email == email))
-        if not verify_password(body.password, user.password_hash if user else None) or user is None:
-            raise HTTPException(status_code=401, detail="Invalid email or password")
+        valid = verify_password(body.password, user.password_hash if user else None)
+    if not valid or user is None:
+        raise record_failed_login(session, email)
     clear_login_attempts(session, email)
     set_session_cookie(response, start_session(session, user))
     return user

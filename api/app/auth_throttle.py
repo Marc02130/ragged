@@ -90,28 +90,27 @@ def _sweep_expired(session: Session) -> None:
     )
 
 
-def reserve_login_attempt(session: Session, email: str) -> None:
-    """Record a password check against ``email`` before it runs, or raise 429.
+def record_failed_login(session: Session, email: str) -> HTTPException:
+    """Record a wrong password for ``email`` and return the error to send.
 
-    A row counts until the window passes or a login for the email succeeds, so
-    checks still hashing use up the budget too. The advisory lock makes the
-    count and the insert one step across threads and worker processes.
+    Only call this after the password check has failed. Anyone can submit
+    failures for any email, so the count must never refuse a password before
+    it is checked: past the cap a wrong password gets 429 instead of 401, and
+    a correct one still signs in and clears the count.
     """
     _sweep_expired(session)
-    session.execute(
-        select(func.pg_advisory_xact_lock(func.hashtextextended(f"login:{email}", 0)))
-    )
+    session.add(LoginAttempt(email=email))
+    session.flush()
     count, oldest_age = session.execute(
         select(
             func.count(),
             func.extract("epoch", func.now() - func.min(LoginAttempt.attempted_at)),
         ).where(LoginAttempt.email == email, LoginAttempt.attempted_at >= _window_start())
     ).one()
-    if count >= settings.AUTH_MAX_FAILED_LOGINS:
-        session.rollback()
-        raise _too_many(settings.AUTH_FAILED_LOGIN_WINDOW_SECONDS - float(oldest_age or 0))
-    session.add(LoginAttempt(email=email))
     session.commit()
+    if count > settings.AUTH_MAX_FAILED_LOGINS:
+        return _too_many(settings.AUTH_FAILED_LOGIN_WINDOW_SECONDS - float(oldest_age or 0))
+    return HTTPException(status_code=401, detail="Invalid email or password")
 
 
 def clear_login_attempts(session: Session, email: str) -> None:
