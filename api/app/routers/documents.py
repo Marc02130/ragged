@@ -53,15 +53,20 @@ def _refresh_document_count(session: Session, thread: Thread) -> None:
     thread.updated_at = _now()
 
 
+def _discard_file(relative: str) -> None:
+    try:
+        files_service.unlink_if_exists(relative)
+    except ValueError:
+        pass
+
+
 def _fail_document(session: Session, doc: Document, message: str) -> None:
     doc.status = "failed"
     doc.chunk_count = 0
     doc.error_message = message
     session.execute(delete(VectorChunk).where(VectorChunk.document_id == doc.id))
-    try:
-        files_service.unlink_if_exists(doc.file_path)
-    except ValueError:
-        pass
+    # The row keeps its quota slot. Drop the stored bytes.
+    _discard_file(doc.file_path)
 
 
 def _stored_usage(session: Session, thread_id: UUID, user_id: UUID) -> tuple[int, int, int]:
@@ -133,11 +138,68 @@ def delete_document(
     session.delete(doc)
     _refresh_document_count(session, thread)
     session.commit()
-    try:
-        files_service.unlink_if_exists(relative)
-    except ValueError:
-        pass
+    _discard_file(relative)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _reserve_batch(
+    session: Session,
+    user: User,
+    thread: Thread,
+    payloads: list[tuple[str, bytes, str]],
+) -> list[tuple[UUID, bytes, str]]:
+    """Record the whole batch as processing rows before any file is written.
+
+    The user row is locked before the thread row so every upload by one user
+    serializes in the same order, across threads. Both locks are held until the
+    single commit that records the reservation. Every existing row counts,
+    failed included, so a failed ingest keeps its slot until the user deletes it.
+    """
+    locked_user = session.execute(
+        select(User).where(User.id == user.id).with_for_update()
+    ).scalar_one_or_none()
+    locked_thread = session.execute(
+        select(Thread)
+        .where(Thread.id == thread.id, Thread.user_id == user.id)
+        .with_for_update()
+    ).scalar_one_or_none()
+    if locked_user is None or locked_thread is None:
+        session.rollback()
+        raise HTTPException(status_code=404, detail="Thread not found")
+
+    existing_count, existing_size, user_size = _stored_usage(
+        session, locked_thread.id, locked_user.id
+    )
+    batch_size = sum(len(data) for _, data, _ in payloads)
+    quota_error: str | None = None
+    if existing_count + len(payloads) > settings.MAX_FILES_PER_THREAD:
+        quota_error = "Thread file count quota exceeded"
+    elif existing_size + batch_size > settings.MAX_TOTAL_SIZE_PER_THREAD:
+        quota_error = "Thread size quota exceeded"
+    elif user_size + batch_size > settings.MAX_TOTAL_SIZE_PER_USER:
+        quota_error = "User size quota exceeded"
+    if quota_error is not None:
+        session.rollback()
+        raise HTTPException(status_code=413, detail=quota_error)
+
+    created: list[tuple[UUID, bytes, str]] = []
+    for name, data, kind in payloads:
+        doc = Document(
+            thread_id=locked_thread.id,
+            user_id=locked_user.id,
+            file_path=files_service.new_relative_path(locked_user.id, locked_thread.id, kind),
+            file_name=name,
+            file_size=len(data),
+            file_type=KIND_MIME[kind],
+            title=name,
+            content=None,
+            status="processing",
+        )
+        session.add(doc)
+        session.flush()
+        created.append((doc.id, data, kind))
+    session.commit()
+    return created
 
 
 @router.post(
@@ -169,44 +231,10 @@ def upload_documents(
             raise HTTPException(status_code=415, detail="Unsupported file type") from None
         payloads.append((files_service.display_name(upload.filename), data, kind))
 
-    # Lock order is user then thread, so per-user totals cannot be raced from another thread.
-    session.execute(select(User.id).where(User.id == user.id).with_for_update())
-    locked = session.execute(
-        select(Thread)
-        .where(Thread.id == thread.id, Thread.user_id == user.id)
-        .with_for_update()
-    ).scalar_one()
-
-    existing_count, existing_size, user_size = _stored_usage(session, locked.id, user.id)
-    batch_size = sum(len(data) for _, data, _ in payloads)
-    if existing_count + len(payloads) > settings.MAX_FILES_PER_THREAD:
-        raise HTTPException(status_code=413, detail="Thread file count quota exceeded")
-    if existing_size + batch_size > settings.MAX_TOTAL_SIZE_PER_THREAD:
-        raise HTTPException(status_code=413, detail="Thread size quota exceeded")
-    if user_size + batch_size > settings.MAX_TOTAL_SIZE_PER_USER:
-        raise HTTPException(status_code=413, detail="User size quota exceeded")
-
-    reserved = [
-        Document(
-            thread_id=locked.id,
-            user_id=user.id,
-            file_path=files_service.new_relative_path(user.id, locked.id, kind),
-            file_name=name,
-            file_size=len(data),
-            file_type=KIND_MIME[kind],
-            title=name,
-            content=None,
-            status="processing",
-        )
-        for name, data, kind in payloads
-    ]
-    session.add_all(reserved)
-    session.flush()
-    created_ids = [doc.id for doc in reserved]
-    session.commit()
-
+    reserved = _reserve_batch(session, user, thread, payloads)
+    created_ids = [doc_id for doc_id, _, _ in reserved]
     try:
-        for doc_id, (_name, data, kind) in zip(created_ids, payloads, strict=True):
+        for doc_id, data, kind in reserved:
             try:
                 if not _write_reserved(session, doc_id, data):
                     continue
@@ -219,7 +247,7 @@ def upload_documents(
                 if doc is not None:
                     _fail_document(session, doc, str(exc))
                     session.commit()
-        _refresh_document_count(session, locked)
+        _refresh_document_count(session, thread)
         session.commit()
     finally:
         session.rollback()
@@ -287,6 +315,14 @@ def _ingest_one(
                 extra=meta,
             )
         )
+    # A stale sweep or delete may have ended this processing reservation.
+    # Do not mark the row ready unless it is still that reservation.
+    session.refresh(doc, with_for_update=True)
+    if doc.status != "processing":
+        relative = doc.file_path
+        session.rollback()
+        _discard_file(relative)
+        return
     doc.content = text
     doc.status = "ready"
     doc.chunk_count = len(pieces)
