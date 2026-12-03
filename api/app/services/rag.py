@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import String, bindparam, select, text
+from sqlalchemy import String, bindparam, func, select, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 
@@ -16,7 +16,7 @@ from app.models import Conversation, Thread, User
 from app.prompts import CANNED_REFUSAL, build_prompt
 from app.services import chat as chat_service
 from app.services import embeddings as embeddings_service
-from app.services import llm_keys
+from app.services import llm_budget, llm_keys
 from app.services.llm_budget import LlmBudgetExceeded
 from app.services.llm_keys import ChatCredential
 from app.services.chunk import expand_query, heading_boost, query_terms, unique_questions
@@ -25,6 +25,8 @@ from app.services.rewrite import QueryPlan, rewrite_query
 
 RRF_K = 60
 ROLE_BOOST = 0.05
+ROWS_PER_QUESTION = 2
+_QUESTION_SLOT = text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))")
 _KEEP_JSON = re.compile(r"\{.*\}", re.S)
 GRADE_INSTRUCTIONS = """Filter retrieved chunks for a personal RAG app.
 Return JSON only: {"keep": [1, 3]} using the chunk numbers.
@@ -419,6 +421,7 @@ def answer(
             "Add your own API key in Settings.",
         )
     try:
+        _reserve_question(session, user)
         return _answer(session, user, thread_id, question, credential)
     except LlmBudgetExceeded as exc:
         raise HTTPException(
@@ -426,6 +429,29 @@ def answer(
             detail=str(exc),
             headers={"Retry-After": str(exc.retry_after)},
         ) from exc
+
+
+def _reserve_question(session: Session, user: User) -> None:
+    """Claim the user's question slot, row allowance, and one budget request.
+
+    The advisory lock lives until this session's transaction commits the
+    conversation rows or rolls back, so the row count below cannot go stale
+    while the question is embedded and answered.
+    """
+    if not session.scalar(_QUESTION_SLOT, {"key": f"question:{user.id}"}):
+        raise HTTPException(
+            status_code=429,
+            detail="Another question from this account is still being answered",
+        )
+    stored = session.scalar(
+        select(func.count()).select_from(Conversation).where(Conversation.user_id == user.id)
+    )
+    if int(stored or 0) + ROWS_PER_QUESTION > settings.MAX_CONVERSATION_ROWS_PER_USER:
+        raise HTTPException(
+            status_code=429,
+            detail="Conversation history limit reached; delete a thread to ask more questions",
+        )
+    llm_budget.reserve(user.id, 0)
 
 
 def _answer(

@@ -187,6 +187,15 @@ the user's `LLM_REQUEST_BUDGET_PER_USER` and `LLM_TOKEN_BUDGET_PER_USER`
 call that would exceed either limit is not sent and the request returns `429`
 with `Retry-After`.
 
+Before the question is embedded, and whether or not the user has a chat key,
+the request is refused with `429` and nothing is stored when:
+
+- another question from the same account is still being answered;
+- the account's stored messages plus the two this question would add exceed
+  `MAX_CONVERSATION_ROWS_PER_USER`;
+- the question itself (charged as one request with no tokens) would exceed
+  `LLM_REQUEST_BUDGET_PER_USER`. This response carries `Retry-After`.
+
 ## LLM settings
 
 ### `GET /api/settings/llm`
