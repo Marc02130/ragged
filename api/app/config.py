@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str = "sk-not-set"
     XAI_API_KEY: str = ""
     ANTHROPIC_API_KEY: str = ""
+    OPERATOR_ACCOUNT_EMAIL: str = ""
+    LLM_REQUEST_BUDGET_PER_USER: int = 300
+    LLM_TOKEN_BUDGET_PER_USER: int = 300_000
+    LLM_BUDGET_WINDOW_SECONDS: int = 86400
     OPENAI_CHAT_MODEL: str = "gpt-4o-mini"
     XAI_CHAT_MODEL: str = "grok-4.5"
     XAI_BASE_URL: str = "https://api.x.ai/v1"
@@ -61,6 +65,8 @@ class Settings(BaseSettings):
             raise ValueError("CORS_ORIGINS must not contain *")
         if len(self.JWT_SECRET) < 32:
             raise ValueError("JWT_SECRET must be at least 32 characters")
+        if self.LLM_BUDGET_WINDOW_SECONDS < 1:
+            raise ValueError("LLM_BUDGET_WINDOW_SECONDS must be at least 1")
         return self
 
     @property

@@ -28,9 +28,13 @@ Compose builds `DATABASE_URL` from `POSTGRES_*`. Do not set `DATABASE_URL`, `VIT
 | --- | --- |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Database; Compose interpolates these into `DATABASE_URL` |
 | `JWT_SECRET` | ≥ 32 characters |
-| `OPENAI_API_KEY` | Optional operator fallback for OpenAI **chat**. Users can also paste keys in the UI |
-| `XAI_API_KEY` | Optional operator fallback for Grok chat |
-| `ANTHROPIC_API_KEY` | Optional operator fallback for Claude chat |
+| `OPENAI_API_KEY` | Optional operator key for OpenAI **chat**, used only by `OPERATOR_ACCOUNT_EMAIL`. Other users paste their own keys in the UI |
+| `XAI_API_KEY` | Optional operator key for Grok chat (operator account only) |
+| `ANTHROPIC_API_KEY` | Optional operator key for Claude chat (operator account only) |
+| `OPERATOR_ACCOUNT_EMAIL` | The one account allowed to use the operator keys above. Empty (default) = nobody. Register this address yourself before setting it |
+| `LLM_REQUEST_BUDGET_PER_USER` | Max chat-provider calls (rewrite, grading, answer) per user per window. Default `300` |
+| `LLM_TOKEN_BUDGET_PER_USER` | Max reserved `max_tokens` per user per window. Default `300000` |
+| `LLM_BUDGET_WINDOW_SECONDS` | Budget window length. Default `86400` (one day). Over-budget questions get `429` |
 | `EMBEDDING_PROVIDER` | `local` (default) or `stub` (tests). Local = `all-MiniLM-L6-v2` (384-d) |
 | `COOKIE_SECURE` | `false` on HTTP. Set `true` behind TLS |
 | `PUBLIC_ORIGINS` | CSRF Origin allowlist. Default: `http://localhost:8080,http://localhost:3000` |

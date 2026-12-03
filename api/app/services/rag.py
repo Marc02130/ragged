@@ -17,6 +17,8 @@ from app.prompts import CANNED_REFUSAL, build_prompt
 from app.services import chat as chat_service
 from app.services import embeddings as embeddings_service
 from app.services import llm_keys
+from app.services.llm_budget import LlmBudgetExceeded
+from app.services.llm_keys import ChatCredential
 from app.services.chunk import expand_query, heading_boost, query_terms, unique_questions
 from app.services.classify import excluded_roles, preferred_roles, resolve_role
 from app.services.rewrite import QueryPlan, rewrite_query
@@ -331,12 +333,12 @@ def grade_hits(
     question: str,
     user: User,
     session: Session,
+    credential: ChatCredential | None,
 ) -> list[Hit]:
     """Drop bibliography/titles the retriever still ranked high. One cheap chat call."""
     if len(hits) <= 1 or embeddings_service.uses_stub_embeddings(user, session):
         return hits
-    llm = llm_keys.get_or_create_settings(session, user)
-    if llm_keys.resolve_key(llm, llm.chat_provider) is None:
+    if credential is None:
         return hits
     lines = []
     for index, hit in enumerate(hits, start=1):
@@ -346,7 +348,9 @@ def grade_hits(
         f"{GRADE_INSTRUCTIONS}\n\nQUESTION:\n{question}\n\nCHUNKS:\n" + "\n".join(lines)
     )
     try:
-        raw = chat_service.complete(prompt, user, llm)
+        raw = chat_service.complete(prompt, credential)
+    except LlmBudgetExceeded:
+        raise
     except Exception:
         return hits
     keep = _parse_keep(raw, len(hits))
@@ -362,6 +366,7 @@ def retrieve_hits(
     question: str,
     prior: list[str],
     plan: QueryPlan,
+    credential: ChatCredential | None,
     *,
     include_original: bool = True,
 ) -> list[Hit]:
@@ -393,26 +398,46 @@ def retrieve_hits(
     fused = fuse_rrf(rankings, question, expanded)
     hits = relative_cut(fused)
     hits = expand_neighbors(session, hits, question)
-    hits = grade_hits(hits, question, user, session)
+    hits = grade_hits(hits, question, user, session, credential)
     return hits[: settings.MAX_VECTOR_RESULTS]
 
 
-def complete(prompt: str, user: User, session: Session) -> str:
-    llm = llm_keys.get_or_create_settings(session, user)
-    if llm_keys.resolve_key(llm, llm.chat_provider) is None:
+def complete(prompt: str, credential: ChatCredential | None) -> str:
+    if credential is None:
         return "Answer based on SOURCES."
-    try:
-        return chat_service.complete(prompt, user, llm)
-    except PermissionError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return chat_service.complete(prompt, credential)
 
 
 def answer(
     session: Session, user: User, thread_id: UUID, question: str
 ) -> tuple[Conversation, Conversation]:
+    credential = llm_keys.resolve_chat_credential(session, user)
+    if credential is None and llm_keys.operator_fallback_reserved(user):
+        raise HTTPException(
+            status_code=403,
+            detail="The server's API key is reserved for the operator account. "
+            "Add your own API key in Settings.",
+        )
+    try:
+        return _answer(session, user, thread_id, question, credential)
+    except LlmBudgetExceeded as exc:
+        raise HTTPException(
+            status_code=429,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
+
+
+def _answer(
+    session: Session,
+    user: User,
+    thread_id: UUID,
+    question: str,
+    credential: ChatCredential | None,
+) -> tuple[Conversation, Conversation]:
     prior = _prior_user_questions(session, thread_id, user.id)
-    plan = rewrite_query(question, prior, user, session, thread_id=thread_id)
-    hits = retrieve_hits(session, user, thread_id, question, prior, plan)
+    plan = rewrite_query(question, prior, user, session, credential, thread_id=thread_id)
+    hits = retrieve_hits(session, user, thread_id, question, prior, plan, credential)
     if not hits:
         hits = retrieve_hits(
             session,
@@ -421,6 +446,7 @@ def answer(
             question,
             prior,
             plan,
+            credential,
             include_original=False,
         )
     user_row = Conversation(
@@ -448,7 +474,7 @@ def answer(
 
     sources = [hit.as_source() for hit in hits]
     prompt = build_prompt(question, sources)
-    content = complete(prompt, user, session)
+    content = complete(prompt, credential)
     stored_sources = [] if content.strip() == CANNED_REFUSAL else sources
     assistant_row = Conversation(
         thread_id=thread_id,
