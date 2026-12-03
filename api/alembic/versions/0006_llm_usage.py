@@ -1,13 +1,13 @@
 """per-user chat provider usage budget
 
-Revision ID: 0004_llm_usage
-Revises: 0003_local_embeddings
+Revision ID: 0006_llm_usage
+Revises: 0005_login_attempts
 """
 
 from alembic import op
 
-revision = "0004_llm_usage"
-down_revision = "0003_local_embeddings"
+revision = "0006_llm_usage"
+down_revision = "0005_login_attempts"
 branch_labels = None
 depends_on = None
 
