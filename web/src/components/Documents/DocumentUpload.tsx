@@ -5,6 +5,9 @@ import type { Document } from '../../types';
 import { ProgressBar } from '../UI/ProgressBar';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
+const INGEST_POLL_MS = 1500;
+// The API marks a document failed once it has been processing for 10 minutes.
+const INGEST_POLL_LIMIT_MS = 11 * 60 * 1000;
 const ALLOWED_TYPES = [
   'application/pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -20,6 +23,24 @@ export function validateFile(file: File): string | null {
     return `File type ${file.type} not supported. Allowed: PDF, DOCX, TXT, RTF`;
   }
   return null;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function waitForIngest(threadId: string, docs: Document[]): Promise<Document[]> {
+  let current = docs;
+  const deadline = Date.now() + INGEST_POLL_LIMIT_MS;
+  while (current.some((doc) => doc.status === 'processing') && Date.now() < deadline) {
+    await sleep(INGEST_POLL_MS);
+    current = await Promise.all(
+      current.map((doc) =>
+        doc.status === 'processing'
+          ? (api.documents.get(threadId, doc.id) as Promise<Document>)
+          : Promise.resolve(doc),
+      ),
+    );
+  }
+  return current;
 }
 
 interface DocumentUploadProps {
@@ -64,7 +85,8 @@ export const DocumentUpload: React.FC<DocumentUploadProps> = ({ threadId, onUplo
       for (let index = 0; index < files.length; index += 1) {
         const file = files[index];
         try {
-          const data = (await api.documents.upload(threadId, [file])) as Document[];
+          const uploaded = (await api.documents.upload(threadId, [file])) as Document[];
+          const data = await waitForIngest(threadId, uploaded);
           collected.push(...data);
           const ready = data.filter((doc) => doc.status === 'ready');
           const failed = data.filter((doc) => doc.status === 'failed');

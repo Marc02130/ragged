@@ -4,6 +4,7 @@ import uuid
 
 import httpx
 import pytest
+from tests import compose_support
 
 pytestmark = [pytest.mark.uat]
 
@@ -35,7 +36,7 @@ def test_evidence_query_skips_junk_and_references(compose_stack: str) -> None:
             f"/api/threads/{thread_id}/documents",
             files=[("files", ("note.txt", FIXTURE.encode(), "text/plain"))],
         )
-        assert uploaded.status_code == 201
+        compose_support.settle_upload(client, thread_id, uploaded)
         asked = client.post(
             f"/api/threads/{thread_id}/messages",
             json={"content": "what hypotheses have the best evidence"},

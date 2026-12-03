@@ -1,12 +1,20 @@
 from __future__ import annotations
 
+import json
+import time
+from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from uuid import UUID
 
+import anyio
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from app import db
 from app.config import settings
 from app.db import get_db
 from app.deps import get_current_user, get_owned_thread
@@ -17,11 +25,16 @@ from app.services import classify
 from app.services import embeddings as embeddings_service
 from app.services import extract as extract_service
 from app.services import files as files_service
+from app.services import ingest_queue
 from app.services.extract import KIND_MIME, UnsupportedFileType
+from app.services.ingest_queue import IngestBatch, IngestCancelled, IngestJob
 
 router = APIRouter(tags=["documents"])
 
 STALE_PROCESSING = timedelta(seconds=600)
+FAST_RESPONSE_SECONDS = 0.2
+KEEPALIVE_SECONDS = 0.5
+DISCONNECT_POLL_SECONDS = 0.1
 
 
 def _now() -> datetime:
@@ -205,10 +218,11 @@ def _reserve_batch(
 @router.post(
     "/threads/{thread_id}/documents",
     response_model=list[DocumentOut],
-    status_code=status.HTTP_201_CREATED,
+    responses={202: {"description": "Accepted; documents are still processing"}},
 )
 def upload_documents(
     request: Request,
+    response: Response,
     files: list[UploadFile] = File(...),
     user: User = Depends(get_current_user),
     thread: Thread = Depends(get_owned_thread),
@@ -233,50 +247,151 @@ def upload_documents(
 
     reserved = _reserve_batch(session, user, thread, payloads)
     created_ids = [doc_id for doc_id, _, _ in reserved]
-    try:
-        for doc_id, data, kind in reserved:
-            try:
-                if not _write_reserved(session, doc_id, data):
-                    continue
-                doc = session.get(Document, doc_id)
-                if doc is not None:
-                    _ingest_one(session, doc, data, kind, user)
-            except Exception as exc:  # noqa: BLE001 — per-file failure
-                session.rollback()
-                doc = session.get(Document, doc_id)
-                if doc is not None:
-                    _fail_document(session, doc, str(exc))
-                    session.commit()
-        _refresh_document_count(session, thread)
-        session.commit()
-    finally:
-        session.rollback()
-        for doc_id in created_ids:
-            row = session.get(Document, doc_id)
-            if row is not None and row.status == "processing":
-                _fail_document(session, row, "ingest interrupted")
-        session.commit()
+    stored: list[UUID] = []
+    for doc_id, data, _kind in reserved:
+        try:
+            if _write_reserved(session, doc_id, data):
+                stored.append(doc_id)
+        except Exception as exc:  # noqa: BLE001 — per-file failure before ingest
+            session.rollback()
+            doc = session.get(Document, doc_id)
+            if doc is not None and doc.status == "processing":
+                _fail_document(session, doc, str(exc))
+                session.commit()
 
-    rows = [session.get(Document, doc_id) for doc_id in created_ids]
-    rows = [row for row in rows if row is not None]
+    if stored:
+        user_id = user.id
+        thread_id = thread.id
+        ingest = ingest_queue.queue.submit(
+            user_id,
+            [
+                partial(_run_ingest, user_id=user_id, thread_id=thread_id, doc_id=doc_id)
+                for doc_id in stored
+            ],
+        )
+        if not ingest.started:
+            response.status_code = status.HTTP_202_ACCEPTED
+            return _load_documents(session, created_ids)
+        if not ingest.wait(FAST_RESPONSE_SECONDS):
+            deadline = time.monotonic() + settings.INGEST_WAIT_SECONDS
+            return StreamingResponse(
+                _stream_until_settled(request, ingest, created_ids, deadline),
+                media_type="application/json",
+            )
+
+    rows = _load_documents(session, created_ids)
     if rows and all(row.status == "failed" for row in rows):
         detail = rows[0].error_message or "no usable text after dropping junk chunks"
         raise HTTPException(status_code=422, detail=detail)
     return rows
 
 
-def _ingest_one(
-    session: Session, doc: Document, data: bytes, kind: str, user: User
-) -> None:
-    text = extract_service.extract_text(data, kind, settings.MAX_CONTENT_CHARS)
+async def _stream_until_settled(
+    request: Request, ingest: IngestBatch, doc_ids: list[UUID], deadline: float
+) -> AsyncIterator[bytes]:
+    """Hold the response open for a running ingest, then send the documents.
+
+    Leading whitespace is valid JSON. Writing it is what exposes a client that
+    went away without a FIN reaching us; any early end cancels the ingest.
+    """
+    finished = False
+    try:
+        while not ingest.done and time.monotonic() < deadline:
+            yield b" "
+            next_ping = min(deadline, time.monotonic() + KEEPALIVE_SECONDS)
+            if await _disconnected_before(request, ingest, next_ping):
+                return
+        body = await run_in_threadpool(_documents_json, doc_ids)
+        finished = True
+        yield body
+    finally:
+        if not finished:
+            ingest.cancel()
+
+
+async def _disconnected_before(request: Request, ingest: IngestBatch, until: float) -> bool:
+    while not ingest.done:
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            return False
+        if await _client_disconnected(request, min(remaining, DISCONNECT_POLL_SECONDS)):
+            return True
+    return False
+
+
+def _documents_json(doc_ids: list[UUID]) -> bytes:
+    with db.SessionLocal() as session:
+        rows = _load_documents(session, doc_ids)
+        payload = [DocumentOut.model_validate(row).model_dump(mode="json") for row in rows]
+    return json.dumps(payload).encode()
+
+
+async def _client_disconnected(request: Request, wait: float) -> bool:
+    # Request.is_disconnected() never reports through BaseHTTPMiddleware (its
+    # receive runs in a task group that swallows an immediately-cancelled
+    # read), so wait on receive() for a bounded time instead.
+    with anyio.move_on_after(wait):
+        message = await request.receive()
+        return message["type"] == "http.disconnect"
+    return False
+
+
+def _load_documents(session: Session, doc_ids: list[UUID]) -> list[Document]:
+    found = {
+        row.id: row
+        for row in session.scalars(
+            select(Document)
+            .where(Document.id.in_(doc_ids))
+            .execution_options(populate_existing=True)
+        )
+    }
+    return [found[doc_id] for doc_id in doc_ids if doc_id in found]
+
+
+def _run_ingest(job: IngestJob, *, user_id: UUID, thread_id: UUID, doc_id: UUID) -> None:
+    reason = "ingest interrupted"
+    try:
+        job.raise_if_cancelled()
+        _ingest_document(job, doc_id, user_id)
+    except IngestCancelled:
+        reason = "upload cancelled"
+    except Exception as exc:  # noqa: BLE001 — per-file failure
+        reason = str(exc)
+    _finish_ingest(thread_id, doc_id, reason)
+
+
+def _finish_ingest(thread_id: UUID, doc_id: UUID, reason: str) -> None:
+    """Fail the document if it never reached ready, then recount the thread."""
+    with db.SessionLocal() as session:
+        doc = session.get(Document, doc_id, with_for_update=True)
+        if doc is not None and doc.status == "processing":
+            _fail_document(session, doc, reason)
+        thread = session.get(Thread, thread_id)
+        if thread is not None:
+            _refresh_document_count(session, thread)
+        session.commit()
+
+
+def _ingest_document(job: IngestJob, doc_id: UUID, user_id: UUID) -> None:
+    # No database connection is held while extracting, chunking, or embedding.
+    with db.SessionLocal() as session:
+        doc = session.get(Document, doc_id)
+        if doc is None or doc.status != "processing":
+            return
+        relative = doc.file_path
+        user = session.get(User, user_id)
+        if user is None:
+            raise ValueError("user not found")
+        session.expunge(user)
+
+    data = files_service.read_bytes(relative)
+    text = extract_service.extract_text(
+        data, extract_service.detect_kind(data), settings.MAX_CONTENT_CHARS
+    )
     if not text.strip():
-        _fail_document(session, doc, "empty extract")
-        session.commit()
-        return
+        raise ValueError("empty extract")
     if len(text) > settings.MAX_CONTENT_CHARS:
-        _fail_document(session, doc, "extracted text too large")
-        session.commit()
-        return
+        raise ValueError("extracted text too large")
     labeled = chunk_service.split_with_headings(
         text, chunk_size=settings.CHUNK_SIZE, overlap=settings.CHUNK_OVERLAP
     )
@@ -287,46 +402,48 @@ def _ingest_one(
     ]
     pieces = [piece for piece, _heading in labeled]
     if not pieces:
-        _fail_document(session, doc, "no usable text after dropping junk chunks")
-        session.commit()
-        return
+        raise ValueError("no usable text after dropping junk chunks")
     if len(pieces) > settings.MAX_CHUNKS_PER_DOCUMENT:
-        _fail_document(session, doc, "too many chunks")
-        session.commit()
-        return
+        raise ValueError("too many chunks")
     to_embed = [
         f"[{heading}] {piece}" if heading else piece for piece, heading in labeled
     ]
-    vectors = embeddings_service.embed_texts(to_embed, user=user, session=session)
-    for index, ((piece, heading), vector) in enumerate(zip(labeled, vectors, strict=True)):
-        role = classify.classify_chunk(piece, heading)
-        meta: dict = {"role": role}
-        if heading:
-            meta["heading"] = heading
-        session.add(
-            VectorChunk(
-                document_id=doc.id,
-                thread_id=doc.thread_id,
-                user_id=doc.user_id,
-                content=piece,
-                embedding=vector,
-                embedding_model=settings.EMBEDDING_MODEL,
-                chunk_index=index,
-                extra=meta,
-            )
+    vectors: list[list[float]] = []
+    batch = embeddings_service.EMBED_BATCH
+    for start in range(0, len(to_embed), batch):
+        job.raise_if_cancelled()
+        vectors.extend(
+            embeddings_service.embed_texts(to_embed[start : start + batch], user=user)
         )
-    # A stale sweep or delete may have ended this processing reservation.
-    # Do not mark the row ready unless it is still that reservation.
-    session.refresh(doc, with_for_update=True)
-    if doc.status != "processing":
-        relative = doc.file_path
-        session.rollback()
-        _discard_file(relative)
-        return
-    doc.content = text
-    doc.status = "ready"
-    doc.chunk_count = len(pieces)
-    doc.embedding_model = settings.EMBEDDING_MODEL
-    doc.error_message = None
-    doc.updated_at = _now()
-    session.commit()
+    job.raise_if_cancelled()
+
+    with db.SessionLocal() as session:
+        doc = session.get(Document, doc_id, with_for_update=True)
+        if doc is None or doc.status != "processing":
+            session.rollback()
+            _discard_file(relative)
+            return
+        for index, ((piece, heading), vector) in enumerate(zip(labeled, vectors, strict=True)):
+            role = classify.classify_chunk(piece, heading)
+            meta: dict = {"role": role}
+            if heading:
+                meta["heading"] = heading
+            session.add(
+                VectorChunk(
+                    document_id=doc.id,
+                    thread_id=doc.thread_id,
+                    user_id=doc.user_id,
+                    content=piece,
+                    embedding=vector,
+                    embedding_model=settings.EMBEDDING_MODEL,
+                    chunk_index=index,
+                    extra=meta,
+                )
+            )
+        doc.content = text
+        doc.status = "ready"
+        doc.chunk_count = len(pieces)
+        doc.embedding_model = settings.EMBEDDING_MODEL
+        doc.error_message = None
+        doc.updated_at = _now()
+        session.commit()

@@ -61,6 +61,42 @@ describe('DocumentUpload', () => {
     expect(screen.queryByText(/uploaded successfully/i)).not.toBeInTheDocument();
   });
 
+  it('polls a 202 processing document until it is ready', async () => {
+    const doc = {
+      id: 'd1',
+      thread_id: 't1',
+      file_name: 'note.txt',
+      file_size: 10,
+      file_type: 'text/plain',
+      title: 'note.txt',
+      status: 'processing',
+      embedding_model: null,
+      chunk_count: 0,
+      error_message: null,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce({ ok: true, status: 202, json: async () => [doc] })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ...doc, status: 'ready', chunk_count: 1 }),
+      });
+    render(
+      <ToastProvider>
+        <DocumentUpload threadId="t1" onUploadComplete={() => undefined} />
+      </ToastProvider>,
+    );
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(['alpha text for upload'], 'note.txt', { type: 'text/plain' });
+    await userEvent.setup().upload(input, file);
+    expect(
+      await screen.findByText(/1 document\(s\) uploaded successfully/i, {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(global.fetch).toHaveBeenLastCalledWith('/api/threads/t1/documents/d1', expect.anything());
+  });
+
   it('uploads files one at a time', async () => {
     (global.fetch as jest.Mock).mockResolvedValue({
       ok: true,

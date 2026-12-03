@@ -1,4 +1,4 @@
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, HTTPException
 from sqlalchemy import text
 
 from app import db
@@ -34,13 +34,15 @@ api.include_router(settings_router)
 
 @api.get("/health")
 async def health() -> dict[str, str]:
-    """Liveness. async, no I/O — stays green while ingest occupies a worker."""
+    """Liveness. async, no I/O — does not reflect database or worker capacity."""
     return {"status": "ok"}
 
 
 @api.get("/ready")
 def ready() -> dict[str, str]:
-    """Readiness. Sync SELECT 1 against Postgres."""
+    """Readiness. Fails fast when the pool is exhausted, else sync SELECT 1."""
+    if db.pool_exhausted():
+        raise HTTPException(status_code=503, detail="database pool exhausted")
     with db.SessionLocal() as session:
         session.execute(text("SELECT 1"))
     return {"status": "ok"}

@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from tests.paths import ROOT
+from tests import compose_support
 
 pytestmark = [pytest.mark.dogfood]
 
@@ -24,7 +25,7 @@ def test_followup_evidence_question_has_sources(compose_stack: str) -> None:
             f"/api/threads/{thread_id}/documents",
             files=[("files", ("sample.pdf", SAMPLE_PDF.read_bytes(), "application/pdf"))],
         )
-        assert up.status_code == 201
+        compose_support.settle_upload(client, thread_id, up)
         client.post(
             f"/api/threads/{thread_id}/messages",
             json={"content": "what mechanisms are hypothesized"},

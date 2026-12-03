@@ -62,7 +62,7 @@ def test_pdf_upload_ready_and_path_regex(client) -> None:
         f"/api/threads/{thread_id}/documents",
         files=[("files", ("notes.pdf", pdf, "application/pdf"))],
     )
-    assert response.status_code == 201
+    assert response.status_code == 200
     body = response.json()
     assert len(body) == 1
     assert body[0]["status"] == "ready"
@@ -240,4 +240,4 @@ def test_concurrent_quota_does_not_exceed_20(client) -> None:
             )
         )
     assert count <= 20
-    assert 413 in codes or codes.count(201) == 1
+    assert 413 in codes or codes.count(200) == 1

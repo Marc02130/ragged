@@ -18,7 +18,9 @@ Open **http://localhost:8080/**. Register, paste keys under **API keys**, create
 
 Health: `GET http://localhost:8080/api/health` → `{"status":"ok"}`.
 Readiness (including PostgreSQL): `GET http://localhost:8080/api/ready` →
-`{"status":"ok"}`.
+`{"status":"ok"}`, or 503 when the database pool is exhausted. The `api` container health check uses readiness.
+
+Uploads are embedded off the request path. `POST /api/threads/{id}/documents` returns the documents with 200, or 202 when they are queued behind other ingests; poll any document still in `processing` via `GET /api/threads/{id}/documents/{doc_id}`.
 
 Compose builds `DATABASE_URL` from `POSTGRES_*`. Do not set `DATABASE_URL`, `VITE_*`, or `NEXT_PUBLIC_*`.
 
@@ -36,6 +38,7 @@ Compose builds `DATABASE_URL` from `POSTGRES_*`. Do not set `DATABASE_URL`, `VIT
 | `LLM_TOKEN_BUDGET_PER_USER` | Max reserved `max_tokens` per user per window. Default `300000` |
 | `LLM_BUDGET_WINDOW_SECONDS` | Budget window length. Default `86400` (one day). Over-budget questions get `429` |
 | `EMBEDDING_PROVIDER` | `local` (default) or `stub` (tests). Local = `all-MiniLM-L6-v2` (384-d) |
+| `INGEST_MAX_CONCURRENT` / `INGEST_MAX_CONCURRENT_PER_USER` | Documents embedded at once per API process, overall (default 2) and per user (default 1) |
 | `COOKIE_SECURE` | `false` on HTTP. Set `true` behind TLS |
 | `PUBLIC_ORIGINS` | CSRF Origin allowlist. Default: `http://localhost:8080,http://localhost:3000` |
 | `CORS_ORIGINS` | Leave empty (CORS off). Do not set `*` |
