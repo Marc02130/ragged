@@ -6,11 +6,11 @@ RAGged uses application-managed email/password accounts and a signed cookie. Sup
 
 1. `POST /api/auth/register` creates a user and signs them in.
 2. `POST /api/auth/login` verifies the password and signs them in.
-3. FastAPI sets `ragged_session`, an HTTP-only JWT cookie.
-4. Protected routes decode the JWT, load the current user, and enforce resource ownership.
-5. `POST /api/auth/logout` clears the cookie.
+3. Each sign-in inserts a `user_sessions` row. FastAPI sets `ragged_session`, an HTTP-only JWT cookie whose `sid` claim names that row.
+4. Protected routes decode the JWT, load the current user through its unexpired session row, and enforce resource ownership.
+5. `POST /api/auth/logout` deletes the session row named by the cookie and clears the cookie. A copy of that cookie is rejected from then on.
 
-The JWT is signed with HS256 using `JWT_SECRET` and defaults to a seven-day lifetime (`JWT_TTL_SECONDS=604800`). The cookie uses `SameSite=Lax`, path `/`, and the configured `COOKIE_SECURE` value.
+The JWT is signed with HS256 using `JWT_SECRET` and defaults to a seven-day lifetime (`JWT_TTL_SECONDS=604800`); the session row expires at the same time. Tokens without a `sid` claim are rejected. The cookie uses `SameSite=Lax`, path `/`, and the configured `COOKIE_SECURE` value.
 
 ## Password handling
 
@@ -20,7 +20,7 @@ Login uses a precomputed dummy hash when an email does not exist, avoiding a fas
 
 ## Authorization
 
-`get_current_user` in `api/app/deps.py` rejects missing, invalid, expired, or orphaned sessions with `401`.
+`get_current_user` in `api/app/deps.py` rejects missing, invalid, expired, signed-out, or orphaned sessions with `401`.
 
 `get_owned_thread` loads a thread and compares `thread.user_id` with the current user. Missing and unowned threads both return `404`. Document routes additionally check document thread/user ownership. Retrieval SQL always includes authenticated user and thread filters.
 

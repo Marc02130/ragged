@@ -29,7 +29,7 @@ Uses the same body. Returns `200` with the user and sets the cookie. Invalid cre
 
 ### `POST /api/auth/logout`
 
-Returns `204` and clears the cookie.
+Returns `204`, revokes the server-side session named by the cookie, and clears the cookie.
 
 ### `GET /api/auth/me`
 

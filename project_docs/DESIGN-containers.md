@@ -83,7 +83,7 @@ The conversion is a **greenfield runtime**. We do not migrate rows from the exis
 - Porting `example-code/` Fund Flow AI grant-writer functions.
 - Migrating existing Supabase data.
 - Individual document delete, download, or retry-embed endpoints (thread delete is the cleanup path; re-upload is the retry).
-- Login / register rate limiting (no 429 in v1; personal single-node). Dummy bcrypt on unknown emails still applies.
+- Distributed or cross-node login rate limiting (personal single-node). Login and register do return 429: nginx caps them per client address, the API caps in-flight password hashes per peer, and an email locks after repeated failed logins. Dummy bcrypt on unknown emails still applies.
 - CSRF tokens / double-submit cookies. v1 is same-origin nginx + `SameSite=Lax` + Origin allowlist on mutating routes.
 
 ## Users
@@ -864,7 +864,7 @@ User rows always have `"sources": []`. Assistant rows hydrate `sources` from `co
 
 Forbidden keys on this envelope: `response`, `message`, `fallbackGenerated`. Chat UI that reads `data.response` is a bug.
 
-Error shape: `{ "detail": "..." }` (FastAPI default). 401 unauthenticated, 403 bad `Origin`, **404** for another user's thread/document (do not leak existence), 409 duplicate email, 413 oversize / quota, 415 bad magic bytes, 422 validation. **No 429 in v1** (login rate limit is a non-goal).
+Error shape: `{ "detail": "..." }` (FastAPI default). 401 unauthenticated, 403 bad `Origin`, **404** for another user's thread/document (do not leak existence), 409 duplicate email, 413 oversize / quota, 415 bad magic bytes, 422 validation, 429 too many login / register attempts.
 
 **Removed interfaces** (do not reimplement):
 
