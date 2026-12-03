@@ -222,7 +222,7 @@ def upload_documents(
 def _ingest_one(
     session: Session, doc: Document, data: bytes, kind: str, user: User
 ) -> None:
-    text = extract_service.extract_text(data, kind)
+    text = extract_service.extract_text(data, kind, settings.MAX_CONTENT_CHARS)
     if not text.strip():
         _fail_document(session, doc, "empty extract")
         session.commit()
