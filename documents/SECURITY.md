@@ -44,7 +44,9 @@ Parsing untrusted documents still carries parser risk. Keep extraction libraries
 
 User provider keys are encrypted before database storage and are never returned by the API. Operator keys in `.env` are fallbacks.
 
-Query rewriting sends the question, recent questions, thread title, file names, and headings to the selected chat provider. Final answer generation sends the question and retrieved source text. Optional retrieval grading sends short source snippets. Operators should account for these outbound data flows when selecting providers and writing privacy notices.
+Query rewriting sends the current question, thread title, file names, and headings to the selected chat provider. Final answer generation sends the question and retrieved source text. Optional retrieval grading sends the question and short source snippets. Earlier messages in the thread are used only for local retrieval and are not sent to the chat provider. Operators should account for these outbound data flows when selecting providers and writing privacy notices.
+
+Uploaded documents can contain text written to steer the model. Provider calls send the instructions, each piece of document-derived text (source text, headings, file names), and the question as separate chat messages. Document-derived values are JSON-encoded so they cannot end the object that wraps them. Model replies are still untrusted and are rendered as plain text in the browser.
 
 Document embeddings are generated locally by default.
 
