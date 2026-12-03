@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str = "sk-not-set"
     XAI_API_KEY: str = ""
     ANTHROPIC_API_KEY: str = ""
+    OPERATOR_ACCOUNT_EMAIL: str = ""
+    LLM_REQUEST_BUDGET_PER_USER: int = 300
+    LLM_TOKEN_BUDGET_PER_USER: int = 300_000
+    LLM_BUDGET_WINDOW_SECONDS: int = 86400
     OPENAI_CHAT_MODEL: str = "gpt-4o-mini"
     XAI_CHAT_MODEL: str = "grok-4.5"
     XAI_BASE_URL: str = "https://api.x.ai/v1"
@@ -45,6 +49,9 @@ class Settings(BaseSettings):
     MAX_UPLOAD_BODY_BYTES: int = 57_671_680
     UPLOAD_ROOT: str = "/data/uploads"
     BCRYPT_ROUNDS: int = 12
+    AUTH_MAX_INFLIGHT_PER_CLIENT: int = 8
+    AUTH_MAX_FAILED_LOGINS: int = 8
+    AUTH_FAILED_LOGIN_WINDOW_SECONDS: int = 900
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 5
 
@@ -58,6 +65,8 @@ class Settings(BaseSettings):
             raise ValueError("CORS_ORIGINS must not contain *")
         if len(self.JWT_SECRET) < 32:
             raise ValueError("JWT_SECRET must be at least 32 characters")
+        if self.LLM_BUDGET_WINDOW_SECONDS < 1:
+            raise ValueError("LLM_BUDGET_WINDOW_SECONDS must be at least 1")
         return self
 
     @property

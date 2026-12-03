@@ -83,7 +83,7 @@ The conversion is a **greenfield runtime**. We do not migrate rows from the exis
 - Porting `example-code/` Fund Flow AI grant-writer functions.
 - Migrating existing Supabase data.
 - Individual document delete, download, or retry-embed endpoints (thread delete is the cleanup path; re-upload is the retry).
-- Login / register rate limiting (no 429 in v1; personal single-node). Dummy bcrypt on unknown emails still applies.
+- Distributed or cross-node login rate limiting (personal single-node). Login and register do return 429: nginx caps them per client address, the API caps in-flight password hashes per peer, and an email locks after repeated failed logins. Dummy bcrypt on unknown emails still applies.
 - CSRF tokens / double-submit cookies. v1 is same-origin nginx + `SameSite=Lax` + Origin allowlist on mutating routes.
 
 ## Users
@@ -122,7 +122,7 @@ Parity with `ThreadList` + `CreateThreadModal`, minus the "deleted-and-archived-
 Parity with `DocumentUpload`, with validation on **both** picker and drop (fixes bug 9).
 
 - Allowed types: PDF, DOCX, TXT, RTF. Enforced by magic bytes on the server; the client also checks MIME + 10 MB as a UX filter.
-- Caps: 10 MB per file, 20 files per thread, 50 MB total per thread, 1 GB total per user (same numbers as `env.example`). Quota counts rows with `status IN ('processing','ready')` only (`failed` does not occupy a slot). nginx and Starlette both allow a **55 MB** request body so a 20-file / 50 MB thread upload is not 413’d by the proxy.
+- Caps: 10 MB per file, 20 files per thread, 50 MB total per thread, 1 GB total per user (same numbers as `env.example`). Quota counts every document row, `failed` included, until the user deletes it; a failed ingest removes its stored file but keeps its slot and bytes. nginx and Starlette both allow a **55 MB** request body so a 20-file / 50 MB thread upload is not 413’d by the proxy.
 - Upload is one multipart POST to `/api/threads/{id}/documents`, field `files`. If **any** file fails type or per-file size, the whole request is 413/415 **before writes**. After that, each file is processed independently; the response is `201` with a `Document[]` whose items are `ready` or `failed`. There is no separate vectorize job to poll.
 - List documents for the selected thread (metadata only: name, size, type, status, chunk_count, timestamps — **not** extracted text).
 - Original filename is a display field only. Storage path is a **relative** `{user_id}/{thread_id}/{uuid}{ext}` under `UPLOAD_ROOT` (fixes bug 10).
@@ -459,7 +459,7 @@ Timeout stack (two real clocks; **no** 90 s handler timer — sync `def` cannot 
 | `SIMILARITY_THRESHOLD` | `0.7` | cosine similarity |
 | `MAX_VECTOR_RESULTS` | `8` | |
 | `MAX_FILE_SIZE` | `10485760` | per file |
-| `MAX_FILES_PER_THREAD` | `20` | counts `processing`+`ready` |
+| `MAX_FILES_PER_THREAD` | `20` | counts every row, `failed` included |
 | `MAX_TOTAL_SIZE_PER_THREAD` | `52428800` | same status filter |
 | `MAX_TOTAL_SIZE_PER_USER` | `1073741824` | same status filter |
 | `MAX_UPLOAD_BODY_BYTES` | `57671680` | 55 MiB; matches nginx `client_max_body_size 55m` |
@@ -540,11 +540,11 @@ sequenceDiagram
   participant O as OpenAI embeddings
   B->>A: POST /api/threads/{id}/documents multipart
   A->>A: cookie auth
-  A->>D: SELECT thread WHERE id AND user_id FOR UPDATE
   A->>A: magic-byte + per-file size on ALL files (fail closed)
-  A->>A: quota using processing+ready only
-  A->>FS: write {uuid}{ext} under UPLOAD_ROOT/user/thread
-  A->>D: INSERT documents status=processing
+  A->>D: SELECT user, then thread WHERE id AND user_id FOR UPDATE
+  A->>A: quota over all document rows (failed included)
+  A->>D: INSERT documents status=processing for the whole batch, COMMIT
+  A->>FS: per file, under row lock: write {uuid}{ext} under UPLOAD_ROOT/user/thread
   A->>A: extract (pypdf / python-docx / text / striprtf)
   A->>A: recursive chunk 1000/200
   A->>O: embeddings.create text-embedding-3-small batches of 50
@@ -555,7 +555,7 @@ sequenceDiagram
 **Multi-file semantics:**
 
 1. **Type/size gate (all-or-nothing, no writes):** if any file fails magic bytes → `415`; if any file `> MAX_FILE_SIZE` → `413`; if `Content-Length` / body `> MAX_UPLOAD_BODY_BYTES` → `413`. No rows, no files.
-2. **Quota (serialized):** `SELECT ... FROM threads WHERE id=:id AND user_id=:uid FOR UPDATE`, then `COUNT(*)` / `SUM(file_size)` of documents with `status IN ('processing','ready')`. If this batch would exceed 20 files, 50 MB/thread, or 1 GB/user → `413` with no writes. Concurrent uploads on the same thread cannot overshoot.
+2. **Quota (serialized):** `SELECT ... FROM users WHERE id=:uid FOR UPDATE`, then `SELECT ... FROM threads WHERE id=:id AND user_id=:uid FOR UPDATE`, then `COUNT(*)` / `SUM(file_size)` of all documents (`failed` included). If this batch would exceed 20 files, 50 MB/thread, or 1 GB/user → `413` with no writes. Otherwise every row of the batch is inserted as `processing` in the same transaction, so concurrent uploads on any of the user's threads cannot overshoot. Each file is then written while holding its row lock, and a failed or interrupted ingest unlinks it.
 3. **Per-file processing:** each surviving file is its own `try/except`. Extract/embed failure → that row `status=failed`, `chunk_count=0`, `error_message` set, **no** vector_chunks for it. Other files in the same request still proceed.
 4. **HTTP status:** `201` with `Document[]` if at least one file passed the type/size gate and was inserted (including all-`failed` after insert). Empty `files` → `422`.
 5. **`ready` is per document** and only after that document’s chunks commit (bug 6). A later file’s 500 does not rewrite an earlier file to `ready`.
@@ -864,7 +864,7 @@ User rows always have `"sources": []`. Assistant rows hydrate `sources` from `co
 
 Forbidden keys on this envelope: `response`, `message`, `fallbackGenerated`. Chat UI that reads `data.response` is a bug.
 
-Error shape: `{ "detail": "..." }` (FastAPI default). 401 unauthenticated, 403 bad `Origin`, **404** for another user's thread/document (do not leak existence), 409 duplicate email, 413 oversize / quota, 415 bad magic bytes, 422 validation. **No 429 in v1** (login rate limit is a non-goal).
+Error shape: `{ "detail": "..." }` (FastAPI default). 401 unauthenticated, 403 bad `Origin`, **404** for another user's thread/document (do not leak existence), 409 duplicate email, 413 oversize / quota, 415 bad magic bytes, 422 validation, 429 too many login / register attempts.
 
 **Removed interfaces** (do not reimplement):
 

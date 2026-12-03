@@ -667,7 +667,7 @@ User rows always have `"sources": []`. Assistant rows hydrate `sources` from `co
 
 Forbidden keys on this envelope: `response`, `message`, `fallbackGenerated`. Chat UI that reads `data.response` is a bug.
 
-Error shape: `{ "detail": "..." }` (FastAPI default). 401 unauthenticated, 403 bad `Origin`, **404** for another user's thread/document (do not leak existence), 409 duplicate email, 413 oversize / quota, 415 bad magic bytes, 422 validation. **No 429 in v1** (login rate limit is a non-goal).
+Error shape: `{ "detail": "..." }` (FastAPI default). 401 unauthenticated, 403 bad `Origin`, **404** for another user's thread/document (do not leak existence), 409 duplicate email, 413 oversize / quota, 415 bad magic bytes, 422 validation, 429 too many login / register attempts.
 
 **Removed interfaces** (do not reimplement):
 

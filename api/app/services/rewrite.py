@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 from app.models import Document, Thread, User
 from app.services import chat as chat_service
 from app.services import embeddings as embeddings_service
-from app.services import llm_keys
+from app.services.llm_budget import LlmBudgetExceeded
+from app.services.llm_keys import ChatCredential
 
 _JSON_OBJECT = re.compile(r"\{.*\}", re.S)
 
@@ -167,19 +168,21 @@ def rewrite_query(
     prior: list[str],
     user: User,
     session: Session,
+    credential: ChatCredential | None,
     thread_id: UUID | None = None,
 ) -> QueryPlan:
     empty = QueryPlan()
     if embeddings_service.uses_stub_embeddings(user, session):
         return empty
-    llm = llm_keys.get_or_create_settings(session, user)
-    if llm_keys.resolve_key(llm, llm.chat_provider) is None:
+    if credential is None:
         return empty
     corpus = load_thread_corpus(session, thread_id)
     try:
         raw = chat_service.complete(
-            build_rewrite_prompt(question, prior, corpus), user, llm
+            build_rewrite_prompt(question, prior, corpus), credential
         )
+    except LlmBudgetExceeded:
+        raise
     except Exception:
         return empty
     return parse_plan(raw)
