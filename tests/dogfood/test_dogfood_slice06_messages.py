@@ -7,6 +7,7 @@ import pytest
 
 from tests.paths import ROOT
 from tests.slices import skip_reason, slice_ready
+from tests import compose_support
 
 pytestmark = [
     pytest.mark.dogfood,
@@ -30,7 +31,7 @@ def test_operator_asks_in_and_out_of_corpus(compose_stack: str) -> None:
             f"/api/threads/{filled}/documents",
             files=[("files", ("sample.pdf", SAMPLE_PDF.read_bytes(), "application/pdf"))],
         )
-        assert uploaded.status_code == 201
+        compose_support.settle_upload(client, filled, uploaded)
         asked = client.post(
             f"/api/threads/{filled}/messages",
             json={"content": "hello ragged"},

@@ -4,6 +4,7 @@ import uuid
 
 import httpx
 import pytest
+from tests import compose_support
 
 pytestmark = [pytest.mark.dogfood]
 
@@ -32,7 +33,7 @@ def test_followup_review_question_has_body_sources(compose_stack: str) -> None:
             f"/api/threads/{thread_id}/documents",
             files=[("files", ("notes.txt", FIXTURE.encode(), "text/plain"))],
         )
-        assert up.status_code == 201
+        compose_support.settle_upload(client, thread_id, up)
         client.post(
             f"/api/threads/{thread_id}/messages",
             json={"content": "what mechanisms are hypothesized"},
