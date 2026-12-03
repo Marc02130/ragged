@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.auth_throttle import clear_login_attempts, password_hash_slot, reserve_login_attempt
 from app.auth_utils import (
     encode_token,
     hash_password,
@@ -20,9 +21,14 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def register(
-    body: AuthCredentials, response: Response, session: Session = Depends(get_db)
+    body: AuthCredentials,
+    request: Request,
+    response: Response,
+    session: Session = Depends(get_db),
 ) -> User:
-    user = User(email=body.email.lower(), password_hash=hash_password(body.password))
+    with password_hash_slot(request):
+        password_hash = hash_password(body.password)
+    user = User(email=body.email.lower(), password_hash=password_hash)
     session.add(user)
     try:
         session.commit()
@@ -36,11 +42,18 @@ def register(
 
 @router.post("/login", response_model=UserOut)
 def login(
-    body: AuthCredentials, response: Response, session: Session = Depends(get_db)
+    body: AuthCredentials,
+    request: Request,
+    response: Response,
+    session: Session = Depends(get_db),
 ) -> User:
-    user = session.scalar(select(User).where(User.email == body.email.lower()))
-    if not verify_password(body.password, user.password_hash if user else None) or user is None:
-        raise HTTPException(status_code=401, detail="Invalid email or password")
+    email = body.email.lower()
+    with password_hash_slot(request):
+        reserve_login_attempt(session, email)
+        user = session.scalar(select(User).where(User.email == email))
+        if not verify_password(body.password, user.password_hash if user else None) or user is None:
+            raise HTTPException(status_code=401, detail="Invalid email or password")
+    clear_login_attempts(session, email)
     set_session_cookie(response, encode_token(user))
     return user
 

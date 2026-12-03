@@ -4,9 +4,11 @@ from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Text,
     text,
@@ -199,3 +201,16 @@ class VectorChunk(Base):
 
     document: Mapped[Document] = relationship(back_populates="chunks")
     thread: Mapped[Thread] = relationship(back_populates="chunks")
+
+
+class LoginAttempt(Base):
+    """One password check against an email, recorded before the hash runs."""
+
+    __tablename__ = "login_attempts"
+    __table_args__ = (Index("idx_login_attempts_email", "email", "attempted_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    email: Mapped[str] = mapped_column(Text, nullable=False)
+    attempted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()"), index=True
+    )
