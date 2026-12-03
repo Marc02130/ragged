@@ -38,10 +38,7 @@ def _mark_stale_failed(session: Session, thread: Thread) -> None:
         )
     ).all()
     for doc in rows:
-        doc.status = "failed"
-        doc.chunk_count = 0
-        doc.error_message = doc.error_message or "ingest timed out"
-        session.execute(delete(VectorChunk).where(VectorChunk.document_id == doc.id))
+        _fail_document(session, doc, doc.error_message or "ingest timed out")
     if rows:
         session.commit()
 
@@ -61,6 +58,38 @@ def _fail_document(session: Session, doc: Document, message: str) -> None:
     doc.chunk_count = 0
     doc.error_message = message
     session.execute(delete(VectorChunk).where(VectorChunk.document_id == doc.id))
+    try:
+        files_service.unlink_if_exists(doc.file_path)
+    except ValueError:
+        pass
+
+
+def _stored_usage(session: Session, thread_id: UUID, user_id: UUID) -> tuple[int, int, int]:
+    """Every row counts, failed included: its file_size stays reserved until the row is deleted."""
+    thread_count, thread_size = session.execute(
+        select(func.count(), func.coalesce(func.sum(Document.file_size), 0)).where(
+            Document.thread_id == thread_id
+        )
+    ).one()
+    user_size = session.scalar(
+        select(func.coalesce(func.sum(Document.file_size), 0)).where(
+            Document.user_id == user_id
+        )
+    )
+    return thread_count or 0, thread_size or 0, user_size or 0
+
+
+def _write_reserved(session: Session, doc_id: UUID, data: bytes) -> bool:
+    """Write bytes only while holding the reserved row, so a concurrent delete cannot orphan them."""
+    doc = session.scalars(
+        select(Document).where(Document.id == doc_id).with_for_update()
+    ).one_or_none()
+    if doc is None or doc.status != "processing":
+        session.commit()
+        return False
+    files_service.write_bytes(doc.file_path, data)
+    session.commit()
+    return True
 
 
 @router.get("/threads/{thread_id}/documents", response_model=list[DocumentOut])
@@ -140,32 +169,15 @@ def upload_documents(
             raise HTTPException(status_code=415, detail="Unsupported file type") from None
         payloads.append((files_service.display_name(upload.filename), data, kind))
 
+    # Lock order is user then thread, so per-user totals cannot be raced from another thread.
+    session.execute(select(User.id).where(User.id == user.id).with_for_update())
     locked = session.execute(
         select(Thread)
         .where(Thread.id == thread.id, Thread.user_id == user.id)
         .with_for_update()
     ).scalar_one()
 
-    existing_count = session.scalar(
-        select(func.count())
-        .select_from(Document)
-        .where(
-            Document.thread_id == locked.id,
-            Document.status.in_(("processing", "ready")),
-        )
-    ) or 0
-    existing_size = session.scalar(
-        select(func.coalesce(func.sum(Document.file_size), 0)).where(
-            Document.thread_id == locked.id,
-            Document.status.in_(("processing", "ready")),
-        )
-    ) or 0
-    user_size = session.scalar(
-        select(func.coalesce(func.sum(Document.file_size), 0)).where(
-            Document.user_id == user.id,
-            Document.status.in_(("processing", "ready")),
-        )
-    ) or 0
+    existing_count, existing_size, user_size = _stored_usage(session, locked.id, user.id)
     batch_size = sum(len(data) for _, data, _ in payloads)
     if existing_count + len(payloads) > settings.MAX_FILES_PER_THREAD:
         raise HTTPException(status_code=413, detail="Thread file count quota exceeded")
@@ -174,44 +186,50 @@ def upload_documents(
     if user_size + batch_size > settings.MAX_TOTAL_SIZE_PER_USER:
         raise HTTPException(status_code=413, detail="User size quota exceeded")
 
-    created: list[Document] = []
+    reserved = [
+        Document(
+            thread_id=locked.id,
+            user_id=user.id,
+            file_path=files_service.new_relative_path(user.id, locked.id, kind),
+            file_name=name,
+            file_size=len(data),
+            file_type=KIND_MIME[kind],
+            title=name,
+            content=None,
+            status="processing",
+        )
+        for name, data, kind in payloads
+    ]
+    session.add_all(reserved)
+    session.flush()
+    created_ids = [doc.id for doc in reserved]
+    session.commit()
+
     try:
-        for name, data, kind in payloads:
-            relative = files_service.new_relative_path(user.id, locked.id, kind)
-            files_service.write_bytes(relative, data)
-            doc = Document(
-                thread_id=locked.id,
-                user_id=user.id,
-                file_path=relative,
-                file_name=name,
-                file_size=len(data),
-                file_type=KIND_MIME[kind],
-                title=name,
-                content=None,
-                status="processing",
-            )
-            session.add(doc)
-            session.commit()
-            session.refresh(doc)
-            created.append(doc)
+        for doc_id, (_name, data, kind) in zip(created_ids, payloads, strict=True):
             try:
-                _ingest_one(session, doc, data, kind, user)
+                if not _write_reserved(session, doc_id, data):
+                    continue
+                doc = session.get(Document, doc_id)
+                if doc is not None:
+                    _ingest_one(session, doc, data, kind, user)
             except Exception as exc:  # noqa: BLE001 — per-file failure
                 session.rollback()
-                doc = session.get(Document, doc.id)
+                doc = session.get(Document, doc_id)
                 if doc is not None:
                     _fail_document(session, doc, str(exc))
                     session.commit()
         _refresh_document_count(session, locked)
         session.commit()
     finally:
-        for doc in created:
-            row = session.get(Document, doc.id)
+        session.rollback()
+        for doc_id in created_ids:
+            row = session.get(Document, doc_id)
             if row is not None and row.status == "processing":
                 _fail_document(session, row, "ingest interrupted")
         session.commit()
 
-    rows = [session.get(Document, doc.id) for doc in created]
+    rows = [session.get(Document, doc_id) for doc_id in created_ids]
     rows = [row for row in rows if row is not None]
     if rows and all(row.status == "failed" for row in rows):
         detail = rows[0].error_message or "no usable text after dropping junk chunks"
