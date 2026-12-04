@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import codecs
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -31,14 +33,25 @@ _PDF_MAX_PAGES = 2000
 _PDF_MAX_STREAM_RATIO = 100
 _PDF_MAX_DECODED_BYTES = 64 * 1024 * 1024
 _PDF_SKIP_CHUNK = 1024 * 1024
-_PDF_WORKER_MEMORY_BYTES = 512 * 1024 * 1024
-_PDF_WORKER_CPU_SECONDS = 30
-_PDF_WORKER_TIMEOUT_SECONDS = 60
-_PDF_WORKER_SLOTS = threading.BoundedSemaphore(2)
+
+_RTF_TOKEN = re.compile(
+    r"\\([a-z]{1,32})(-?\d{1,10})?[ ]?|\\'([0-9a-f]{2})|\\([^a-z])|([{}])|[\r\n]+"
+    r"|([^\\{}\r\n]+|.)",
+    re.IGNORECASE,
+)
+_RTF_HYPERLINK = re.compile(r'\s*HYPERLINK\s+"([^"]*)"', re.IGNORECASE)
+_RTF_FIELD_INST_MAX = 4096
+
+_WORKER_MEMORY_BYTES = 512 * 1024 * 1024
+_WORKER_CPU_SECONDS = 30
+_WORKER_TIMEOUT_SECONDS = 60
+_WORKER_SLOTS = threading.BoundedSemaphore(2)
+_WORKER_LABELS = {"pdf": "PDF", "rtf": "RTF"}
 _API_ROOT = Path(__file__).resolve().parents[2]
-_PDF_WORKER_BOOTSTRAP = (
+_WORKER_BOOTSTRAP = (
     "import sys; sys.path.insert(0, sys.argv[1]); "
-    "from app.services.extract import _pdf_worker; _pdf_worker(int(sys.argv[2]))"
+    "from app.services.extract import _extract_worker; "
+    "_extract_worker(sys.argv[2], int(sys.argv[3]))"
 )
 
 
@@ -64,14 +77,10 @@ def detect_kind(data: bytes) -> str:
 
 def extract_text(data: bytes, kind: str, max_chars: int = DEFAULT_MAX_CHARS) -> str:
     """Extract text, raising DocumentTooLarge once it would exceed max_chars."""
-    if kind == "pdf":
-        return _extract_pdf(data, max_chars)
+    if kind in _WORKER_LABELS:
+        return _extract_in_worker(data, kind, max_chars)
     if kind == "docx":
         return _extract_docx(data, max_chars)
-    if kind == "rtf":
-        from striprtf.striprtf import rtf_to_text
-
-        return _within_cap(rtf_to_text(data.decode("latin-1", errors="replace")), max_chars)
     if kind == "txt":
         return _within_cap(_decode_text(data), max_chars)
     raise UnsupportedFileType("Unsupported file type")
@@ -128,51 +137,53 @@ def _join_capped(parts: Iterable[str], max_chars: int) -> str:
 
 
 # ---------------------------------------------------------------------------
-# PDF: parsed in a resource-limited child so MuPDF cannot exhaust the API worker
+# PDF and RTF: parsed in a resource-limited child so no parser can exhaust the API worker
 
 
-def _extract_pdf(data: bytes, max_chars: int) -> str:
-    if not _PDF_WORKER_SLOTS.acquire(timeout=_PDF_WORKER_TIMEOUT_SECONDS):
-        raise ValueError("PDF parser is busy; try again later")
+def _extract_in_worker(data: bytes, kind: str, max_chars: int) -> str:
+    label = _WORKER_LABELS[kind]
+    if not _WORKER_SLOTS.acquire(timeout=_WORKER_TIMEOUT_SECONDS):
+        raise ValueError(f"{label} parser is busy; try again later")
     try:
         completed = subprocess.run(
-            [sys.executable, "-I", "-B", "-c", _PDF_WORKER_BOOTSTRAP, str(_API_ROOT), str(max_chars)],
+            [sys.executable, "-I", "-B", "-c", _WORKER_BOOTSTRAP, str(_API_ROOT), kind, str(max_chars)],
             input=data,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            timeout=_PDF_WORKER_TIMEOUT_SECONDS,
+            timeout=_WORKER_TIMEOUT_SECONDS,
             check=False,
         )
     except subprocess.TimeoutExpired:
-        raise DocumentTooLarge("PDF took too long to parse") from None
+        raise DocumentTooLarge(f"{label} took too long to parse") from None
     finally:
-        _PDF_WORKER_SLOTS.release()
-    return _pdf_worker_result(completed)
+        _WORKER_SLOTS.release()
+    return _worker_result(completed, label)
 
 
-def _pdf_worker_result(completed: subprocess.CompletedProcess[bytes]) -> str:
+def _worker_result(completed: subprocess.CompletedProcess[bytes], label: str) -> str:
     try:
         result = json.loads(completed.stdout)
     except ValueError:
         result = None
     if completed.returncode != 0 or not isinstance(result, dict):
-        raise DocumentTooLarge("PDF exceeds the parser's memory or time limit")
+        raise DocumentTooLarge(f"{label} exceeds the parser's memory or time limit")
     if isinstance(result.get("text"), str):
         return result["text"]
     error_type = DocumentTooLarge if result.get("limit") else ValueError
-    raise error_type(str(result.get("error") or "could not read PDF"))
+    raise error_type(str(result.get("error") or f"could not read {label}"))
 
 
-def _pdf_worker(max_chars: int) -> None:
+def _extract_worker(kind: str, max_chars: int) -> None:
     _limit_worker_resources()
     data = sys.stdin.buffer.read()
     out = os.fdopen(os.dup(1), "w", encoding="utf-8")
     # Anything MuPDF or pypdf prints must not corrupt the JSON result.
     os.dup2(2, 1)
+    extract = _extract_pdf_bounded if kind == "pdf" else _extract_rtf_bounded
     try:
-        result: dict = {"text": _extract_pdf_bounded(data, max_chars)}
+        result: dict = {"text": extract(data, max_chars)}
     except (DocumentTooLarge, MemoryError) as exc:
-        result = {"error": str(exc) or "PDF exceeds the parser's memory limit", "limit": True}
+        result = {"error": str(exc) or "document exceeds the parser's memory limit", "limit": True}
     except Exception as exc:  # noqa: BLE001 — reported as a per-file failure
         result = {"error": str(exc) or type(exc).__name__}
     json.dump(result, out)
@@ -183,8 +194,8 @@ def _limit_worker_resources() -> None:
     import resource
 
     limits = (
-        (resource.RLIMIT_AS, _PDF_WORKER_MEMORY_BYTES),
-        (resource.RLIMIT_CPU, _PDF_WORKER_CPU_SECONDS),
+        (resource.RLIMIT_AS, _WORKER_MEMORY_BYTES),
+        (resource.RLIMIT_CPU, _WORKER_CPU_SECONDS),
         (resource.RLIMIT_CORE, 0),
     )
     for which, value in limits:
@@ -273,6 +284,213 @@ def _decoded_length(pdf, xref: int, limit: int) -> int:
         # MuPDF stops decoding a damaged stream at the same point during extraction.
         pass
     return decoded
+
+
+# ---------------------------------------------------------------------------
+# RTF: striprtf's state machine in one token pass. Its rtf_to_text runs hyperlink
+# and font-table regexes over the whole file that backtrack without bound.
+
+
+def _extract_rtf_bounded(data: bytes, max_chars: int) -> str:
+    reader = _RtfTextReader(max_chars)
+    reader.feed(data.decode("latin-1"))
+    return reader.text()
+
+
+class _RtfField:
+    __slots__ = ("depth", "inst_depth", "inst", "inst_length", "url")
+
+    def __init__(self, depth: int) -> None:
+        self.depth = depth
+        self.inst_depth: int | None = None
+        self.inst: list[str] = []
+        self.inst_length = 0
+        self.url: str | None = None
+
+    def capture(self, text: str) -> None:
+        room = _RTF_FIELD_INST_MAX - self.inst_length
+        if room > 0:
+            self.inst.append(text[:room])
+            self.inst_length += min(room, len(text))
+
+    def finish_instruction(self) -> None:
+        match = _RTF_HYPERLINK.match("".join(self.inst))
+        self.url = match.group(1) if match else None
+        self.inst_depth = None
+        self.inst = []
+
+
+class _RtfTextReader:
+    def __init__(self, max_chars: int) -> None:
+        from striprtf.striprtf import charset_map, destinations, specialchars
+
+        self._charset_map = charset_map
+        self._destinations = destinations
+        self._specialchars = specialchars
+        self._max_chars = max_chars
+        self._out: list[str] = []
+        self._length = 0
+        self._encoding = "cp1252"
+        self._font_encodings: dict[str | None, str] = {}
+        self._table_font: str | None = None
+        self._default_font: str | None = None
+        self._current_font: str | None = None
+        self._ignorable = False
+        self._in_fonttbl = False
+        self._ucskip = 1
+        self._curskip = 0
+        self._hexes: list[str] = []
+        self._stack: list[tuple] = []
+        self._fields: list[_RtfField] = []
+        self._depth = 0
+        self._in_document = False
+
+    def feed(self, text: str) -> None:
+        pos, end = 0, len(text)
+        while pos < end:
+            match = _RTF_TOKEN.match(text, pos)
+            pos = match.end()
+            word, arg, hex_byte, symbol, brace, chars = match.groups()
+            if self._hexes and not hex_byte:
+                self._flush_hexes()
+            if brace:
+                if not self._brace(brace):
+                    break
+            elif symbol:
+                self._symbol(symbol)
+            elif word == "bin" and arg and int(arg) > 0:
+                self._curskip = 0
+                pos += int(arg)
+            elif word:
+                self._control(word, arg)
+            elif hex_byte:
+                self._hex(hex_byte)
+            elif chars:
+                self._chars(chars)
+        self._flush_hexes()
+
+    def text(self) -> str:
+        return "".join(self._out)
+
+    def _emit(self, text: str) -> None:
+        self._length += len(text)
+        if self._length > self._max_chars:
+            raise DocumentTooLarge("extracted text too large")
+        self._out.append(text)
+
+    def _brace(self, brace: str) -> bool:
+        self._curskip = 0
+        if brace == "{":
+            self._depth += 1
+            self._in_document = True
+            self._stack.append((self._ucskip, self._ignorable, self._in_fonttbl, self._current_font))
+            return True
+        self._depth -= 1
+        if self._stack:
+            self._ucskip, self._ignorable, self._in_fonttbl, self._current_font = self._stack.pop()
+        else:
+            self._ucskip = 0
+            self._ignorable = True
+        self._close_fields()
+        # Text after the outer document group is discarded, as Word and striprtf do.
+        return not (self._in_document and self._depth <= 0)
+
+    def _close_fields(self) -> None:
+        while self._fields:
+            field = self._fields[-1]
+            if field.inst_depth is not None and self._depth < field.inst_depth:
+                field.finish_instruction()
+            if self._depth >= field.depth:
+                return
+            self._fields.pop()
+            if field.url is not None and not self._ignorable:
+                self._emit(f'("{field.url}")')
+
+    def _capturing(self) -> _RtfField | None:
+        if self._fields and self._fields[-1].inst_depth is not None:
+            return self._fields[-1]
+        return None
+
+    def _symbol(self, symbol: str) -> None:
+        self._curskip = 0
+        if symbol in self._specialchars:
+            if not self._ignorable:
+                self._emit(self._specialchars[symbol])
+        elif symbol == "*":
+            self._ignorable = True
+
+    def _control(self, word: str, arg: str | None) -> None:
+        self._curskip = 0
+        self._track_structure(word, arg)
+        if word in self._destinations:
+            self._ignorable = True
+        elif word == "ansicpg":
+            self._encoding = self._codec(f"cp{arg}") or "utf8"
+        if self._ignorable:
+            return
+        if word in self._specialchars:
+            self._emit(self._specialchars[word])
+        elif word == "uc" and arg is not None:
+            self._ucskip = max(int(arg), 0)
+        elif word == "u":
+            self._unicode(arg)
+        elif word == "f":
+            self._current_font = arg
+        elif word == "deff":
+            self._default_font = arg
+
+    def _track_structure(self, word: str, arg: str | None) -> None:
+        if word == "field":
+            self._fields.append(_RtfField(self._depth))
+        elif word == "fldinst" and self._fields and self._fields[-1].inst_depth is None:
+            self._fields[-1].inst_depth = self._depth
+        elif word == "fonttbl":
+            self._in_fonttbl = True
+        elif self._in_fonttbl and word == "f":
+            self._table_font = arg
+        elif self._in_fonttbl and word == "fcharset" and arg is not None and self._table_font:
+            encoding = self._codec(self._charset_map.get(int(arg), ""))
+            if encoding:
+                self._font_encodings[self._table_font] = encoding
+
+    def _unicode(self, arg: str | None) -> None:
+        if arg is not None:
+            code = int(arg)
+            if code < 0:
+                code += 0x10000
+            self._emit(chr(code))
+        self._curskip = self._ucskip
+
+    def _hex(self, hex_byte: str) -> None:
+        if self._curskip > 0:
+            self._curskip -= 1
+        elif not self._ignorable:
+            self._hexes.append(hex_byte)
+
+    def _chars(self, chars: str) -> None:
+        field = self._capturing()
+        if field is not None:
+            field.capture(chars)
+        skip = min(self._curskip, len(chars))
+        self._curskip -= skip
+        if not self._ignorable and skip < len(chars):
+            self._emit(chars[skip:])
+
+    def _flush_hexes(self) -> None:
+        if not self._hexes:
+            return
+        encoding = self._font_encodings.get(self._current_font, self._encoding)
+        raw = bytes.fromhex("".join(self._hexes))
+        self._hexes = []
+        self._emit(raw.decode(encoding))
+
+    @staticmethod
+    def _codec(name: str) -> str | None:
+        try:
+            codecs.lookup(name)
+        except LookupError:
+            return None
+        return name
 
 
 # ---------------------------------------------------------------------------
