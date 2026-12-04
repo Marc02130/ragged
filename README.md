@@ -30,10 +30,10 @@ Compose builds `DATABASE_URL` from `POSTGRES_*`. Do not set `DATABASE_URL`, `VIT
 | --- | --- |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Database; Compose interpolates these into `DATABASE_URL` |
 | `JWT_SECRET` | ≥ 32 characters |
-| `OPENAI_API_KEY` | Optional operator key for OpenAI **chat**, used only by `OPERATOR_ACCOUNT_EMAIL`. Other users paste their own keys in the UI |
+| `OPENAI_API_KEY` | Optional operator key for OpenAI **chat**, used only by the bootstrapped operator account. Other users paste their own keys in the UI |
 | `XAI_API_KEY` | Optional operator key for Grok chat (operator account only) |
 | `ANTHROPIC_API_KEY` | Optional operator key for Claude chat (operator account only) |
-| `OPERATOR_ACCOUNT_EMAIL` | The one account allowed to use the operator keys above. Empty (default) = nobody. Register this address yourself before setting it |
+| `OPERATOR_ACCOUNT_EMAIL` | Address of the one account allowed to use the operator keys above. Empty (default) = nobody. Public registration refuses this address; create the account with `docker compose exec api python -m app.bootstrap_operator` (see below) |
 | `LLM_REQUEST_BUDGET_PER_USER` | Max chat-provider calls (rewrite, grading, answer) per user per window. Default `300` |
 | `LLM_TOKEN_BUDGET_PER_USER` | Max reserved `max_tokens` per user per window. Default `300000` |
 | `LLM_BUDGET_WINDOW_SECONDS` | Budget window length. Default `86400` (one day). Over-budget questions get `429` |
@@ -44,6 +44,16 @@ Compose builds `DATABASE_URL` from `POSTGRES_*`. Do not set `DATABASE_URL`, `VIT
 | `CORS_ORIGINS` | Leave empty (CORS off). Do not set `*` |
 
 Production: set `PUBLIC_ORIGINS` to the TLS origin (e.g. `https://ragged.example`) and `COOKIE_SECURE=true`.
+
+## Operator account
+
+The server keys are granted to a user id, not to whoever holds the email. With `OPERATOR_ACCOUNT_EMAIL` set and the stack running:
+
+```bash
+docker compose exec api python -m app.bootstrap_operator
+```
+
+It prompts for a password, creates the account, and binds it. If an account with that address already exists (for example, one you registered before this step existed), the command refuses; re-run with `--adopt-existing` only if you are sure it is yours. That resets its password and ends its sessions.
 
 ## Dev overlay (optional)
 

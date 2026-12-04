@@ -16,6 +16,7 @@ from app.config import settings
 from app.db import get_db
 from app.deps import get_current_user
 from app.models import User
+from app.operator import is_reserved_email
 from app.schemas import AuthCredentials, UserOut
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -30,6 +31,8 @@ def register(
 ) -> User:
     with password_hash_slot(request):
         password_hash = hash_password(body.password)
+    if is_reserved_email(body.email):
+        raise HTTPException(status_code=409, detail="Email already registered")
     user = User(email=body.email.lower(), password_hash=password_hash)
     session.add(user)
     try:

@@ -10,6 +10,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    SmallInteger,
     Text,
     text,
 )
@@ -216,6 +217,24 @@ class VectorChunk(Base):
 
     document: Mapped[Document] = relationship(back_populates="chunks")
     thread: Mapped[Thread] = relationship(back_populates="chunks")
+
+
+class OperatorAccount(Base):
+    """The single user id the installer bound to the server's provider keys."""
+
+    __tablename__ = "operator_account"
+    __table_args__ = (CheckConstraint("id = 1", name="operator_account_id_check"),)
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, server_default=text("1"))
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
 
 
 class LoginAttempt(Base):

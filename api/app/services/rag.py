@@ -414,7 +414,7 @@ def answer(
     session: Session, user: User, thread_id: UUID, question: str
 ) -> tuple[Conversation, Conversation]:
     credential = llm_keys.resolve_chat_credential(session, user)
-    if credential is None and llm_keys.operator_fallback_reserved(user):
+    if credential is None and llm_keys.operator_fallback_reserved(session, user):
         raise HTTPException(
             status_code=403,
             detail="The server's API key is reserved for the operator account. "

@@ -178,8 +178,9 @@ If retrieval succeeds but the selected provider has no usable key, the current
 implementation instead returns `200` with assistant content
 `Answer based on SOURCES.` and the retrieved sources attached.
 
-Operator environment keys are usable only by the account named in
-`OPERATOR_ACCOUNT_EMAIL`. When such a key is set and any other account has no
+Operator environment keys are usable only by the operator account bound by
+`python -m app.bootstrap_operator` (its email must still equal
+`OPERATOR_ACCOUNT_EMAIL`). When such a key is set and any other account has no
 key of its own for the selected provider, the request returns `403` before
 any provider call. Each rewrite, grading, and answer call is charged against
 the user's `LLM_REQUEST_BUDGET_PER_USER` and `LLM_TOKEN_BUDGET_PER_USER`
