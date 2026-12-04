@@ -38,7 +38,7 @@ CORS is disabled when `CORS_ORIGINS` is empty. For a separately hosted trusted f
 
 ## Provider keys
 
-Per-user OpenAI, xAI, and Anthropic keys are encrypted before storage. The encryption key is derived by `api/app/crypto.py`; API responses expose only whether each provider is configured. User keys take precedence over operator environment keys, which only the account named in `OPERATOR_ACCOUNT_EMAIL` may use.
+Per-user OpenAI, xAI, and Anthropic keys are encrypted before storage. The encryption key is derived by `api/app/crypto.py`; API responses expose only whether each provider is configured. User keys take precedence over operator environment keys, which only the operator account may use: the user id that `python -m app.bootstrap_operator` bound in `operator_account`, while its email still equals `OPERATOR_ACCOUNT_EMAIL`. `POST /api/auth/register` refuses that address with `409`.
 
 Treat `JWT_SECRET` as both an authentication secret and part of secret-management continuity. Review `api/app/crypto.py` before rotating it in an installation with stored provider keys.
 

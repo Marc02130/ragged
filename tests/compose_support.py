@@ -74,6 +74,23 @@ def keep_compose() -> bool:
     return os.environ.get("RAG_KEEP_COMPOSE") == "1"
 
 
+def settle_upload(
+    client: httpx.Client, thread_id: str, response: httpx.Response, timeout: float = 120.0
+) -> list[dict]:
+    """Upload answers 200 or 202; poll until no document is still processing."""
+    assert response.status_code in (200, 202), response.text
+    docs = response.json()
+    deadline = time.time() + timeout
+    while any(doc["status"] == "processing" for doc in docs):
+        assert time.time() < deadline, docs
+        time.sleep(0.5)
+        docs = [
+            client.get(f"/api/threads/{thread_id}/documents/{doc['id']}").json()
+            for doc in docs
+        ]
+    return docs
+
+
 def psql(sql: str) -> str:
     result = compose(
         "exec",

@@ -4,6 +4,7 @@ import uuid
 
 import httpx
 import pytest
+from tests import compose_support
 
 pytestmark = [pytest.mark.uat]
 
@@ -40,7 +41,7 @@ def test_review_question_skips_zwsp_bibliography(compose_stack: str) -> None:
             f"/api/threads/{thread_id}/documents",
             files=[("files", ("notes.txt", FIXTURE.encode(), "text/plain"))],
         )
-        assert uploaded.status_code == 201
+        compose_support.settle_upload(client, thread_id, uploaded)
         asked = client.post(
             f"/api/threads/{thread_id}/messages",
             json={"content": QUESTION},

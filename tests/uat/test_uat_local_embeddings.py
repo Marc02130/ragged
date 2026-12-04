@@ -31,7 +31,6 @@ def test_upload_ready_without_user_openai_key(compose_stack: str) -> None:
             f"/api/threads/{thread_id}/documents",
             files=[("files", ("sample.pdf", SAMPLE_PDF.read_bytes(), "application/pdf"))],
         )
-        assert uploaded.status_code == 201
-        doc = uploaded.json()[0]
+        doc = compose_support.settle_upload(client, thread_id, uploaded)[0]
         assert doc["status"] == "ready"
         assert "MiniLM" in (doc.get("embedding_model") or "")

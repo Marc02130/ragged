@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.crypto import decrypt_secret, encrypt_secret
 from app.models import User, UserLlmSettings
+from app.operator import is_operator
 
 PROVIDERS = ("openai", "xai", "anthropic")
 CHAT_MODELS = {
@@ -41,23 +42,20 @@ def get_or_create_settings(session: Session, user: User) -> UserLlmSettings:
     return row
 
 
-def is_operator(user: User) -> bool:
-    operator = settings.OPERATOR_ACCOUNT_EMAIL.strip().lower()
-    return bool(operator) and user.email.lower() == operator
-
-
 def _operator_key(provider: str) -> str | None:
     env = getattr(settings, _ENV_KEYS[provider]) if provider in _ENV_KEYS else ""
     return None if _is_placeholder(env) else env
 
 
-def operator_fallback_reserved(user: User) -> bool:
+def operator_fallback_reserved(session: Session, user: User) -> bool:
     """True when an operator key exists that this account is not allowed to use."""
-    return not is_operator(user) and any(_operator_key(name) for name in PROVIDERS)
+    return not is_operator(session, user) and any(_operator_key(name) for name in PROVIDERS)
 
 
-def configured_map(row: UserLlmSettings | None, user: User) -> dict[str, bool]:
-    operator = is_operator(user)
+def configured_map(
+    session: Session, row: UserLlmSettings | None, user: User
+) -> dict[str, bool]:
+    operator = is_operator(session, user)
     return {
         name: bool(row and getattr(row, f"{name}_key_enc"))
         or (operator and _operator_key(name) is not None)
@@ -65,7 +63,9 @@ def configured_map(row: UserLlmSettings | None, user: User) -> dict[str, bool]:
     }
 
 
-def resolve_key(row: UserLlmSettings | None, provider: str, user: User) -> str | None:
+def resolve_key(
+    session: Session, row: UserLlmSettings | None, provider: str, user: User
+) -> str | None:
     if provider not in PROVIDERS:
         return None
     enc = getattr(row, f"{provider}_key_enc") if row else None
@@ -73,7 +73,7 @@ def resolve_key(row: UserLlmSettings | None, provider: str, user: User) -> str |
         plain = decrypt_secret(enc)
         if not _is_placeholder(plain):
             return plain
-    if is_operator(user):
+    if is_operator(session, user):
         return _operator_key(provider)
     return None
 
@@ -89,7 +89,7 @@ class ChatCredential:
 def resolve_chat_credential(session: Session, user: User) -> ChatCredential | None:
     row = get_or_create_settings(session, user)
     provider = row.chat_provider
-    key = resolve_key(row, provider, user)
+    key = resolve_key(session, row, provider, user)
     if key is None:
         return None
     return ChatCredential(
@@ -119,7 +119,7 @@ def apply_update(
         if chat_provider not in PROVIDERS:
             raise ValueError("invalid chat_provider")
         row.chat_provider = chat_provider
-    flags = configured_map(row, user)
+    flags = configured_map(session, row, user)
     if not flags.get(row.chat_provider):
         if chat_provider is not None:
             raise ValueError(f"no API key configured for {chat_provider}")

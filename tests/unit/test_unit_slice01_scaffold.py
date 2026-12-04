@@ -76,8 +76,9 @@ def test_dev_overlay_only_publishes_api_8001() -> None:
 def test_nginx_body_timeout_and_forwarded_headers() -> None:
     text = NGINX.read_text()
     assert "client_max_body_size 55m;" in text
-    assert "proxy_read_timeout 600s;" in text
-    assert "proxy_ignore_client_abort on;" in text
+    assert "proxy_read_timeout 60s;" in text
+    assert "proxy_send_timeout 60s;" in text
+    assert "proxy_ignore_client_abort" not in text
     assert "location = /api { return 308 /api/; }" in text
     assert "X-Forwarded-Proto $scheme" in text
     assert "X-Forwarded-For $proxy_add_x_forwarded_for" in text

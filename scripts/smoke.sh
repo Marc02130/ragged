@@ -90,6 +90,13 @@ UP="$(curl -fsS -c "$COOKIE" -b "$COOKIE" \
   -F "files=@${FIXTURE};type=application/pdf" \
   "$BASE/api/threads/${TID}/documents")"
 STATUS="$(echo "$UP" | json_get "[0]['status']")"
+DOC_ID="$(echo "$UP" | json_get "[0]['id']")"
+for _ in $(seq 1 120); do
+  [[ "$STATUS" == "processing" ]] || break
+  sleep 1
+  UP="[$(curl -fsS -c "$COOKIE" -b "$COOKIE" "$BASE/api/threads/${TID}/documents/${DOC_ID}")]"
+  STATUS="$(echo "$UP" | json_get "[0]['status']")"
+done
 MODEL="$(echo "$UP" | json_get "[0]['embedding_model']")"
 [[ "$STATUS" == "ready" ]] || { echo "upload not ready: $UP" >&2; exit 1; }
 echo "$MODEL" | grep -q MiniLM || { echo "expected MiniLM embedding_model: $UP" >&2; exit 1; }

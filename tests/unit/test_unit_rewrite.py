@@ -8,7 +8,7 @@ import pytest
 
 from app.services.classify import excluded_roles, preferred_roles
 from app.services.rag import Hit, fuse_rrf, relative_cut
-from app.services.rewrite import QueryPlan, ThreadCorpus, build_rewrite_prompt, parse_plan
+from app.services.rewrite import QueryPlan, ThreadCorpus, build_rewrite_messages, parse_plan
 
 pytestmark = [pytest.mark.unit]
 
@@ -55,11 +55,12 @@ def test_embed_texts_original_rewrite_and_two_hydes() -> None:
 
 
 def test_rewrite_prompt_includes_thread_title_and_headings() -> None:
-    prompt = build_rewrite_prompt(
+    messages = build_rewrite_messages(
         "what happened?",
-        ["earlier ask"],
         ThreadCorpus(title="Ottawa notes", files=["clip.txt"], headings=["City Hall"]),
     )
+    prompt = "\n".join(message["content"] for message in messages)
+    assert messages[-1] == {"role": "user", "content": "what happened?"}
     assert "Ottawa notes" in prompt
     assert "clip.txt" in prompt
     assert "City Hall" in prompt

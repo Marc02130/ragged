@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from tests.paths import ROOT
+from tests import compose_support
 
 pytestmark = [pytest.mark.dogfood]
 
@@ -24,6 +25,6 @@ def test_operator_upload_uses_local_minilm(compose_stack: str) -> None:
             f"/api/threads/{thread_id}/documents",
             files=[("files", ("sample.pdf", SAMPLE_PDF.read_bytes(), "application/pdf"))],
         )
-        assert uploaded.status_code == 201
-        assert uploaded.json()[0]["status"] == "ready"
-        assert "MiniLM" in uploaded.json()[0]["embedding_model"]
+        doc = compose_support.settle_upload(client, thread_id, uploaded)[0]
+        assert doc["status"] == "ready"
+        assert "MiniLM" in doc["embedding_model"]

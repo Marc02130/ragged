@@ -42,6 +42,10 @@ def write_bytes(relative: str, data: bytes) -> Path:
     return path
 
 
+def read_bytes(relative: str) -> bytes:
+    return resolve_under_root(relative).read_bytes()
+
+
 def unlink_if_exists(relative: str) -> None:
     path = resolve_under_root(relative)
     if path.is_file():

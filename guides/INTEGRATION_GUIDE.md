@@ -51,7 +51,7 @@ Embeddings are local and require no cloud key. Query rewrite, optional retrieval
 - xAI through its OpenAI-compatible endpoint;
 - Anthropic Messages API.
 
-Users can store encrypted provider keys through `/api/settings/llm`; operator environment keys act as fallback values only for the account named in `OPERATOR_ACCOUNT_EMAIL`. The API response exposes only configured booleans, provider choice, and model names.
+Users can store encrypted provider keys through `/api/settings/llm`; operator environment keys act as fallback values only for the operator account bound by `python -m app.bootstrap_operator`. The API response exposes only configured booleans, provider choice, and model names.
 
 ## Thread lifecycle
 

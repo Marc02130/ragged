@@ -7,6 +7,7 @@ import pytest
 
 from tests.paths import ROOT
 from tests.slices import skip_reason, slice_ready
+from tests import compose_support
 
 pytestmark = [
     pytest.mark.dogfood,
@@ -29,8 +30,7 @@ def test_operator_uploads_a_pdf(compose_stack: str) -> None:
             f"/api/threads/{thread_id}/documents",
             files=[("files", ("sample.pdf", SAMPLE_PDF.read_bytes(), "application/pdf"))],
         )
-        assert response.status_code == 201
-        doc = response.json()[0]
+        doc = compose_support.settle_upload(client, thread_id, response)[0]
         assert doc["status"] == "ready"
         assert doc["chunk_count"] >= 1
         listed = client.get(f"/api/threads/{thread_id}/documents")

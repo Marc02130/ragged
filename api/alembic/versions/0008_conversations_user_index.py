@@ -1,13 +1,13 @@
 """conversations: index user_id for the per-user row cap
 
-Revision ID: 0007_conversations_user_index
-Revises: 0006_llm_usage
+Revision ID: 0008_conversations_user_index
+Revises: 0007_operator_account
 """
 
 from alembic import op
 
-revision = "0007_conversations_user_index"
-down_revision = "0006_llm_usage"
+revision = "0008_conversations_user_index"
+down_revision = "0007_operator_account"
 branch_labels = None
 depends_on = None
 

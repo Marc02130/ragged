@@ -83,7 +83,7 @@ The conversion is a **greenfield runtime**. We do not migrate rows from the exis
 - Porting `example-code/` Fund Flow AI grant-writer functions.
 - Migrating existing Supabase data.
 - Individual document delete, download, or retry-embed endpoints (thread delete is the cleanup path; re-upload is the retry).
-- Distributed or cross-node login rate limiting (personal single-node). Login and register do return 429: nginx caps them per client address, the API caps in-flight password hashes per peer, and an email locks after repeated failed logins. Dummy bcrypt on unknown emails still applies.
+- Distributed or cross-node login rate limiting (personal single-node). Login and register do return 429: nginx caps them per client address, the API caps in-flight password hashes per peer, and after repeated failed logins for an email a wrong password gets 429 instead of 401. The password is always checked first, so a correct one still signs in and clears the count. Dummy bcrypt on unknown emails still applies.
 - CSRF tokens / double-submit cookies. v1 is same-origin nginx + `SameSite=Lax` + Origin allowlist on mutating routes.
 
 ## Users
