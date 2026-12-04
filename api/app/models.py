@@ -238,7 +238,7 @@ class OperatorAccount(Base):
 
 
 class LoginAttempt(Base):
-    """One password check against an email, recorded before the hash runs."""
+    """One failed password check against an email, cleared by a successful login."""
 
     __tablename__ = "login_attempts"
     __table_args__ = (Index("idx_login_attempts_email", "email", "attempted_at"),)
