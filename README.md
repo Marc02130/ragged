@@ -34,7 +34,8 @@ Compose builds `DATABASE_URL` from `POSTGRES_*`. Do not set `DATABASE_URL`, `VIT
 | `XAI_API_KEY` | Optional operator key for Grok chat (operator account only) |
 | `ANTHROPIC_API_KEY` | Optional operator key for Claude chat (operator account only) |
 | `OPERATOR_ACCOUNT_EMAIL` | Address of the one account allowed to use the operator keys above. Empty (default) = nobody. Public registration refuses this address; create the account with `docker compose exec api python -m app.bootstrap_operator` (see below) |
-| `LLM_REQUEST_BUDGET_PER_USER` | Max chat-provider calls (rewrite, grading, answer) per user per window. Default `300` |
+| `LLM_REQUEST_BUDGET_PER_USER` | Max requests per user per window: one per question (charged before embedding, with or without a chat key) plus each chat-provider call (rewrite, grading, answer). Default `300` |
+| `MAX_CONVERSATION_ROWS_PER_USER` | Max stored messages per user across all threads. Each question stores two; past the cap questions get `429`. Default `10000` |
 | `LLM_TOKEN_BUDGET_PER_USER` | Max reserved `max_tokens` per user per window. Default `300000` |
 | `LLM_BUDGET_WINDOW_SECONDS` | Budget window length. Default `86400` (one day). Over-budget questions get `429` |
 | `EMBEDDING_PROVIDER` | `local` (default) or `stub` (tests). Local = `all-MiniLM-L6-v2` (384-d) |
