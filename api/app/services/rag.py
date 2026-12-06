@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import threading
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import UUID
@@ -11,6 +14,7 @@ from sqlalchemy import String, bindparam, func, select, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 
+from app import db
 from app.config import settings
 from app.models import Conversation, Thread, User
 from app.prompts import CANNED_REFUSAL, build_messages, untrusted_json
@@ -21,12 +25,27 @@ from app.services.llm_budget import LlmBudgetExceeded
 from app.services.llm_keys import ChatCredential
 from app.services.chunk import expand_query, heading_boost, query_terms, unique_questions
 from app.services.classify import excluded_roles, preferred_roles, resolve_role
-from app.services.rewrite import QueryPlan, rewrite_query
+from app.services.rewrite import QueryPlan, ThreadCorpus, load_thread_corpus, rewrite_query
+
+log = logging.getLogger(__name__)
 
 RRF_K = 60
 ROLE_BOOST = 0.05
 ROWS_PER_QUESTION = 2
-_QUESTION_SLOT = text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))")
+_QUESTION_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+_CLAIM_SLOT = text(
+    """
+    INSERT INTO question_slots AS s (user_id, token, started_at)
+    VALUES (:user_id, :token, now())
+    ON CONFLICT (user_id) DO UPDATE
+    SET token = EXCLUDED.token, started_at = EXCLUDED.started_at
+    WHERE s.started_at < now() - make_interval(secs => :ttl)
+    RETURNING s.token
+    """
+)
+_HOLDS_SLOT = text("SELECT 1 FROM question_slots WHERE user_id = :user_id AND token = :token")
+_FREE_SLOT = text("DELETE FROM question_slots WHERE user_id = :user_id AND token = :token")
+_questions_in_flight = threading.BoundedSemaphore(settings.QUESTION_MAX_CONCURRENT)
 _KEEP_JSON = re.compile(r"\{.*\}", re.S)
 GRADE_INSTRUCTIONS = """Filter retrieved chunks for a personal RAG app.
 Each chunk arrives as its own message, a single JSON object with "untrusted_chunk" (its number) and "text".
@@ -351,6 +370,7 @@ def grade_hits(
         chunk = {"untrusted_chunk": index, "text": snippet}
         messages.append({"role": "user", "content": untrusted_json(chunk)})
     messages.append({"role": "user", "content": question})
+    db.release_connection(session)
     try:
         raw = chat_service.complete(messages, credential)
     except LlmBudgetExceeded:
@@ -422,38 +442,84 @@ def answer(
             detail="The server's API key is reserved for the operator account. "
             "Add your own API key in Settings.",
         )
+    if not _questions_in_flight.acquire(blocking=False):
+        raise HTTPException(
+            status_code=503,
+            detail="The server is answering too many questions; try again shortly",
+            headers={"Retry-After": "5"},
+        )
     try:
-        _reserve_question(session, user)
-        return _answer(session, user, thread_id, question, credential)
+        return _ask(session, user, thread_id, question, credential)
     except LlmBudgetExceeded as exc:
         raise HTTPException(
             status_code=429,
             detail=str(exc),
             headers={"Retry-After": str(exc.retry_after)},
         ) from exc
+    finally:
+        _questions_in_flight.release()
 
 
-def _reserve_question(session: Session, user: User) -> None:
+def _ask(
+    session: Session,
+    user: User,
+    thread_id: UUID,
+    question: str,
+    credential: ChatCredential | None,
+) -> tuple[Conversation, Conversation]:
+    user_id = user.id
+    token = _reserve_question(session, user_id)
+    prior = _prior_user_questions(session, thread_id, user_id)
+    corpus = load_thread_corpus(session, thread_id) if credential is not None else None
+    # Detached, the loaded user stays readable; attached, the commit would expire it
+    # and the next attribute read would check out a connection again.
+    if user in session:
+        session.expunge(user)
+    db.release_connection(session)
+    try:
+        return _answer(session, user, thread_id, question, credential, token, prior, corpus)
+    except BaseException:
+        _free_slot(session, user_id, token)
+        raise
+
+
+def _reserve_question(session: Session, user_id: UUID) -> UUID:
     """Claim the user's question slot, row allowance, and one budget request.
 
-    The advisory lock lives until this session's transaction commits the
-    conversation rows or rolls back, so the row count below cannot go stale
-    while the question is embedded and answered.
+    The slot is a row the caller commits before any provider call, so it keeps a
+    second question from this account out until this one stores its answer or fails
+    without the request transaction (and its pooled connection) staying open.
     """
-    if not session.scalar(_QUESTION_SLOT, {"key": f"question:{user.id}"}):
+    session.execute(_QUESTION_LOCK, {"key": f"question:{user_id}"})
+    token = uuid.uuid4()
+    claimed = session.scalar(
+        _CLAIM_SLOT,
+        {"user_id": user_id, "token": token, "ttl": settings.QUESTION_SLOT_TTL_SECONDS},
+    )
+    if claimed is None:
         raise HTTPException(
             status_code=429,
             detail="Another question from this account is still being answered",
         )
     stored = session.scalar(
-        select(func.count()).select_from(Conversation).where(Conversation.user_id == user.id)
+        select(func.count()).select_from(Conversation).where(Conversation.user_id == user_id)
     )
     if int(stored or 0) + ROWS_PER_QUESTION > settings.MAX_CONVERSATION_ROWS_PER_USER:
         raise HTTPException(
             status_code=429,
             detail="Conversation history limit reached; delete a thread to ask more questions",
         )
-    llm_budget.reserve(user.id, 0)
+    llm_budget.reserve(user_id, 0)
+    return token
+
+
+def _free_slot(session: Session, user_id: UUID, token: UUID) -> None:
+    try:
+        session.rollback()
+        session.execute(_FREE_SLOT, {"user_id": user_id, "token": token})
+        session.commit()
+    except Exception:  # noqa: BLE001 — the slot still expires after QUESTION_SLOT_TTL_SECONDS
+        log.exception("could not free question slot")
 
 
 def _answer(
@@ -462,9 +528,13 @@ def _answer(
     thread_id: UUID,
     question: str,
     credential: ChatCredential | None,
+    token: UUID,
+    prior: list[str],
+    corpus: ThreadCorpus | None,
 ) -> tuple[Conversation, Conversation]:
-    prior = _prior_user_questions(session, thread_id, user.id)
-    plan = rewrite_query(question, user, session, credential, thread_id=thread_id)
+    plan = rewrite_query(
+        question, user, session, credential, thread_id=thread_id, corpus=corpus
+    )
     hits = retrieve_hits(session, user, thread_id, question, prior, plan, credential)
     if not hits:
         hits = retrieve_hits(
@@ -477,49 +547,59 @@ def _answer(
             credential,
             include_original=False,
         )
+    if not hits:
+        return _store_answer(session, user.id, thread_id, question, CANNED_REFUSAL, [], token)
+
+    sources = [hit.as_source() for hit in hits]
+    db.release_connection(session)
+    content = complete(build_messages(question, sources), credential)
+    stored_sources = [] if content.strip() == CANNED_REFUSAL else sources
+    return _store_answer(session, user.id, thread_id, question, content, stored_sources, token)
+
+
+def _store_answer(
+    session: Session,
+    user_id: UUID,
+    thread_id: UUID,
+    question: str,
+    content: str,
+    sources: list[dict],
+    token: UUID,
+) -> tuple[Conversation, Conversation]:
+    """Insert both rows and free the slot, if this question still holds it."""
+    session.execute(_QUESTION_LOCK, {"key": f"question:{user_id}"})
+    if session.scalar(_HOLDS_SLOT, {"user_id": user_id, "token": token}) is None:
+        raise HTTPException(
+            status_code=409,
+            detail="This question took too long and was replaced; ask it again",
+        )
+    thread = session.scalar(
+        select(Thread)
+        .where(Thread.id == thread_id, Thread.user_id == user_id)
+        .with_for_update()
+    )
+    if thread is None:
+        raise HTTPException(status_code=404, detail="Thread not found")
     user_row = Conversation(
         thread_id=thread_id,
-        user_id=user.id,
+        user_id=user_id,
         role="user",
         content=question,
         extra={"sources": []},
     )
-    session.add(user_row)
-    if not hits:
-        assistant_row = Conversation(
-            thread_id=thread_id,
-            user_id=user.id,
-            role="assistant",
-            content=CANNED_REFUSAL,
-            extra={"sources": []},
-        )
-        session.add(assistant_row)
-        _touch_thread(session, thread_id)
-        session.commit()
-        session.refresh(user_row)
-        session.refresh(assistant_row)
-        return user_row, assistant_row
-
-    sources = [hit.as_source() for hit in hits]
-    content = complete(build_messages(question, sources), credential)
-    stored_sources = [] if content.strip() == CANNED_REFUSAL else sources
     assistant_row = Conversation(
         thread_id=thread_id,
-        user_id=user.id,
+        user_id=user_id,
         role="assistant",
         content=content,
-        extra={"sources": stored_sources},
+        extra={"sources": sources},
     )
-    session.add(assistant_row)
-    _touch_thread(session, thread_id)
+    session.add_all([user_row, assistant_row])
+    now = datetime.now(timezone.utc)
+    thread.last_activity_at = now
+    thread.updated_at = now
+    session.execute(_FREE_SLOT, {"user_id": user_id, "token": token})
     session.commit()
     session.refresh(user_row)
     session.refresh(assistant_row)
     return user_row, assistant_row
-
-
-def _touch_thread(session: Session, thread_id: UUID) -> None:
-    thread = session.get(Thread, thread_id)
-    if thread is not None:
-        thread.last_activity_at = datetime.now(timezone.utc)
-        thread.updated_at = datetime.now(timezone.utc)

@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db import get_db
-from app.deps import get_current_user, get_owned_thread
+from app.db import get_db, get_question_db
+from app.deps import get_owned_thread, get_question_thread, get_question_user
 from app.models import Conversation, Thread, User
 from app.schemas import CreateMessageResponse, MessageCreate, MessageOut, SourceOut
 from app.services import rag as rag_service
@@ -46,9 +46,9 @@ def list_messages(
 @router.post("/threads/{thread_id}/messages", response_model=CreateMessageResponse)
 def create_message(
     body: MessageCreate,
-    user: User = Depends(get_current_user),
-    thread: Thread = Depends(get_owned_thread),
-    session: Session = Depends(get_db),
+    user: User = Depends(get_question_user),
+    thread: Thread = Depends(get_question_thread),
+    session: Session = Depends(get_question_db),
 ) -> CreateMessageResponse:
     user_row, assistant_row = rag_service.answer(session, user, thread.id, body.content)
     return CreateMessageResponse(

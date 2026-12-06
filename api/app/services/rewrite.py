@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from app import db
 from app.models import Document, Thread, User
 from app.prompts import untrusted_json
 from app.services import chat as chat_service
@@ -170,13 +171,16 @@ def rewrite_query(
     session: Session,
     credential: ChatCredential | None,
     thread_id: UUID | None = None,
+    corpus: ThreadCorpus | None = None,
 ) -> QueryPlan:
     empty = QueryPlan()
     if embeddings_service.uses_stub_embeddings(user, session):
         return empty
     if credential is None:
         return empty
-    corpus = load_thread_corpus(session, thread_id)
+    if corpus is None:
+        corpus = load_thread_corpus(session, thread_id)
+    db.release_connection(session)
     try:
         raw = chat_service.complete(build_rewrite_messages(question, corpus), credential)
     except LlmBudgetExceeded:

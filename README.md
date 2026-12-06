@@ -41,6 +41,9 @@ Compose builds `DATABASE_URL` from `POSTGRES_*`. Do not set `DATABASE_URL`, `VIT
 | `LLM_BUDGET_WINDOW_SECONDS` | Budget window length. Default `86400` (one day). Over-budget questions get `429` |
 | `EMBEDDING_PROVIDER` | `local` (default) or `stub` (tests). Local = `all-MiniLM-L6-v2` (384-d) |
 | `INGEST_MAX_CONCURRENT` / `INGEST_MAX_CONCURRENT_PER_USER` | Documents embedded at once per API process, overall (default 2) and per user (default 1) |
+| `QUESTION_MAX_CONCURRENT` | Questions answered at once per API process (default 16). Past it, questions get `503` with `Retry-After`. Each account always has at most one question in flight; a waiting question holds no database connection |
+| `DB_QUESTION_POOL_SIZE` | Database connections per API process reserved for asking questions, apart from the pool sign-in, upload, and readiness use. Default `5` (plus `DB_MAX_OVERFLOW`) |
+| `QUESTION_SLOT_TTL_SECONDS` | After this long, an account's in-flight question is treated as abandoned (for example after a crash) and the account may ask again. Default `900` |
 | `COOKIE_SECURE` | `false` on HTTP. Set `true` behind TLS |
 | `PUBLIC_ORIGINS` | CSRF Origin allowlist. Default: `http://localhost:8080,http://localhost:3000` |
 | `CORS_ORIGINS` | Leave empty (CORS off). Do not set `*` |
