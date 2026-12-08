@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.crypto import decrypt_secret, encrypt_secret
-from app.models import User, UserLlmSettings
+from app.models import MAX_PROVIDER_KEY_CHARS, User, UserLlmSettings
 from app.operator import is_operator
 
 PROVIDERS = ("openai", "xai", "anthropic")
@@ -106,6 +106,9 @@ def apply_update(
     anthropic_api_key: str | None = None,
     chat_provider: str | None = None,
 ) -> UserLlmSettings:
+    for key in (openai_api_key, xai_api_key, anthropic_api_key):
+        if key is not None and len(key) > MAX_PROVIDER_KEY_CHARS:
+            raise ValueError(f"API key must be at most {MAX_PROVIDER_KEY_CHARS} characters")
     row = get_or_create_settings(session, user)
     if openai_api_key is not None:
         row.openai_key_enc = encrypt_secret(openai_api_key) if openai_api_key.strip() else None

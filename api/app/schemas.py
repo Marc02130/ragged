@@ -3,6 +3,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.models import MAX_PROVIDER_KEY_CHARS
+
 
 class AuthCredentials(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -91,9 +93,9 @@ class LlmSettingsOut(BaseModel):
 class LlmSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    openai_api_key: str | None = None
-    xai_api_key: str | None = None
-    anthropic_api_key: str | None = None
+    openai_api_key: str | None = Field(default=None, max_length=MAX_PROVIDER_KEY_CHARS)
+    xai_api_key: str | None = Field(default=None, max_length=MAX_PROVIDER_KEY_CHARS)
+    anthropic_api_key: str | None = Field(default=None, max_length=MAX_PROVIDER_KEY_CHARS)
     chat_provider: str | None = None
 
 
