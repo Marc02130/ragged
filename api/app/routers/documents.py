@@ -219,6 +219,7 @@ def _reserve_batch(
     "/threads/{thread_id}/documents",
     response_model=list[DocumentOut],
     responses={202: {"description": "Accepted; documents are still processing"}},
+    max_body_size=settings.MAX_UPLOAD_BODY_BYTES,
 )
 def upload_documents(
     request: Request,
@@ -228,9 +229,6 @@ def upload_documents(
     thread: Thread = Depends(get_owned_thread),
     session: Session = Depends(get_db),
 ) -> list[Document]:
-    content_length = request.headers.get("content-length")
-    if content_length and int(content_length) > settings.MAX_UPLOAD_BODY_BYTES:
-        raise HTTPException(status_code=413, detail="Request body too large")
     if not files:
         raise HTTPException(status_code=422, detail="No files uploaded")
 

@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     MAX_TOTAL_SIZE_PER_THREAD: int = 52_428_800
     MAX_TOTAL_SIZE_PER_USER: int = 1_073_741_824
     MAX_UPLOAD_BODY_BYTES: int = 57_671_680
+    # Every route except document upload. Must fit an 8000-character message as UTF-8 JSON.
+    MAX_JSON_BODY_BYTES: int = 65_536
     UPLOAD_ROOT: str = "/data/uploads"
     BCRYPT_ROUNDS: int = 12
     AUTH_MAX_INFLIGHT_PER_CLIENT: int = 8

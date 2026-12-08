@@ -10,7 +10,7 @@ from app.routers.messages import router as messages_router
 from app.routers.settings import router as settings_router
 from app.routers.threads import router as threads_router
 
-app = FastAPI(title="RAGged")
+app = FastAPI(title="RAGged", max_body_size=settings.MAX_JSON_BODY_BYTES)
 app.add_middleware(OriginAllowlistMiddleware)
 
 if settings.cors_origin_list:
