@@ -62,6 +62,11 @@ class Settings(BaseSettings):
     MAX_UPLOAD_BODY_BYTES: int = 57_671_680
     # Every route except document upload. Must fit an 8000-character message as UTF-8 JSON.
     MAX_JSON_BODY_BYTES: int = 65_536
+    # Host-wide ceilings across every account. Raise them to fit the volumes.
+    MAX_GLOBAL_UPLOAD_BYTES: int = 1_073_741_824
+    MAX_GLOBAL_FILE_COUNT: int = 10_000
+    # Extracted text plus chunk text plus EMBEDDING_DIM float32 values per chunk.
+    MAX_GLOBAL_DERIVED_BYTES: int = 1_073_741_824
     UPLOAD_ROOT: str = "/data/uploads"
     BCRYPT_ROUNDS: int = 12
     AUTH_MAX_INFLIGHT_PER_CLIENT: int = 8
@@ -104,6 +109,12 @@ class Settings(BaseSettings):
             raise ValueError("INGEST_MAX_CONCURRENT and INGEST_MAX_CONCURRENT_PER_USER must be >= 1")
         if self.QUESTION_MAX_CONCURRENT < 1 or self.QUESTION_SLOT_TTL_SECONDS < 1:
             raise ValueError("QUESTION_MAX_CONCURRENT and QUESTION_SLOT_TTL_SECONDS must be >= 1")
+        if min(
+            self.MAX_GLOBAL_UPLOAD_BYTES,
+            self.MAX_GLOBAL_FILE_COUNT,
+            self.MAX_GLOBAL_DERIVED_BYTES,
+        ) < 1:
+            raise ValueError("MAX_GLOBAL_* storage ceilings must be >= 1")
         return self
 
     @property
