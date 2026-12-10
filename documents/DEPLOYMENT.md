@@ -38,7 +38,7 @@ PUBLIC_ORIGINS=https://ragged.example
 CORS_ORIGINS=
 ```
 
-Terminate TLS in a reverse proxy or load balancer in front of port `8080`. Keep PostgreSQL and FastAPI on the private Compose network.
+Terminate TLS in a reverse proxy or load balancer in front of port `8080`. Keep PostgreSQL and FastAPI on the private Compose network. nginx rate-limits sign-in on the client address in `X-Forwarded-For` only when the peer is on a private network (`set_real_ip_from` in `web/nginx.conf`); narrow those ranges to your proxy's addresses, and do not let other private-network clients reach port `8080` directly.
 
 The app needs a chat-provider key to rewrite and answer questions. Each user configures a key in the UI. An operator key (`OPENAI_API_KEY`, `XAI_API_KEY`, or `ANTHROPIC_API_KEY`) is used only by the operator account. Set `OPERATOR_ACCOUNT_EMAIL`, then run `docker compose exec api python -m app.bootstrap_operator` to create that account and bind its user id to the server keys; public registration refuses that address, and an email match alone grants nothing. If you registered the address yourself before this step existed, add `--adopt-existing` (it resets the password and ends that account's sessions). While an operator key is set, other users without their own key get `403` when they ask. Every user, including the operator, is limited by `LLM_REQUEST_BUDGET_PER_USER` and `LLM_TOKEN_BUDGET_PER_USER` per `LLM_BUDGET_WINDOW_SECONDS`. Local document embeddings do not use those keys.
 

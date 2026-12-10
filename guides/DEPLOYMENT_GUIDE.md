@@ -44,7 +44,7 @@ The API container runs Alembic migrations before starting two Uvicorn workers. `
 
 ## TLS and origins
 
-The included nginx listens on HTTP port `8080`. Put a TLS proxy or load balancer in front, then set:
+The included nginx listens on HTTP port `8080`. Put a TLS proxy or load balancer in front. nginx takes the client address from `X-Forwarded-For` only for peers in the private ranges listed under `set_real_ip_from` in `web/nginx.conf`; narrow them to your proxy's addresses. Then set:
 
 ```dotenv
 COOKIE_SECURE=true
