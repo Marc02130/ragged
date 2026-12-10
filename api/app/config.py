@@ -67,11 +67,19 @@ class Settings(BaseSettings):
     AUTH_FAILED_LOGIN_WINDOW_SECONDS: int = 900
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 5
+    # Separate pool for asking questions, so they never draw on DB_POOL_SIZE.
+    DB_QUESTION_POOL_SIZE: int = 5
     # Per API process. Ingest runs on its own threads, never on request workers.
     INGEST_MAX_CONCURRENT: int = 2
     INGEST_MAX_CONCURRENT_PER_USER: int = 1
     # How long an upload response stays open for its already-running ingest.
     INGEST_WAIT_SECONDS: float = 2.0
+    # Per API process. Each in-flight question occupies a request worker thread while it
+    # waits on the chat provider; keep this well under the 40-thread request pool.
+    QUESTION_MAX_CONCURRENT: int = 16
+    # A question slot older than this is treated as abandoned (e.g. a crashed process).
+    # Must exceed the longest question: four provider calls, each with client retries.
+    QUESTION_SLOT_TTL_SECONDS: int = 900
 
     @model_validator(mode="after")
     def reject_wildcard_origins(self) -> "Settings":
@@ -92,6 +100,8 @@ class Settings(BaseSettings):
             raise ValueError("LLM_BUDGET_WINDOW_SECONDS must be at least 1")
         if self.INGEST_MAX_CONCURRENT < 1 or self.INGEST_MAX_CONCURRENT_PER_USER < 1:
             raise ValueError("INGEST_MAX_CONCURRENT and INGEST_MAX_CONCURRENT_PER_USER must be >= 1")
+        if self.QUESTION_MAX_CONCURRENT < 1 or self.QUESTION_SLOT_TTL_SECONDS < 1:
+            raise ValueError("QUESTION_MAX_CONCURRENT and QUESTION_SLOT_TTL_SECONDS must be >= 1")
         return self
 
     @property
