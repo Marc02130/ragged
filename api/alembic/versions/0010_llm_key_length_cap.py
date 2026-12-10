@@ -1,13 +1,13 @@
 """user_llm_settings: cap stored provider key ciphertext length
 
-Revision ID: 0009_llm_key_length_cap
-Revises: 0008_conversations_user_index
+Revision ID: 0010_llm_key_length_cap
+Revises: 0009_question_slots
 """
 
 from alembic import op
 
-revision = "0009_llm_key_length_cap"
-down_revision = "0008_conversations_user_index"
+revision = "0010_llm_key_length_cap"
+down_revision = "0009_question_slots"
 branch_labels = None
 depends_on = None
 
