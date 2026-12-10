@@ -43,12 +43,24 @@ class User(Base):
     )
 
 
+MAX_PROVIDER_KEY_CHARS = 512
+# Fernet output for MAX_PROVIDER_KEY_CHARS of 4-byte UTF-8 is under 2900 characters.
+MAX_PROVIDER_KEY_CIPHERTEXT_CHARS = 4096
+
+
 class UserLlmSettings(Base):
     __tablename__ = "user_llm_settings"
     __table_args__ = (
         CheckConstraint(
             "chat_provider IN ('openai', 'xai', 'anthropic')",
             name="user_llm_settings_chat_provider_check",
+        ),
+        *(
+            CheckConstraint(
+                f"char_length({column}) <= {MAX_PROVIDER_KEY_CIPHERTEXT_CHARS}",
+                name=f"user_llm_settings_{column}_length_check",
+            )
+            for column in ("openai_key_enc", "xai_key_enc", "anthropic_key_enc")
         ),
     )
 
