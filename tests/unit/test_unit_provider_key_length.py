@@ -2,16 +2,18 @@
 
 An ordinary account, created through open registration, can PUT /api/settings/llm.
 A key of a few hundred characters is a normal secret and must still be stored
-encrypted. Anything longer must be rejected with 422 before encrypt_secret runs,
-and the settings row must be unchanged. That includes a value whose stripped
-form is short but whose raw form is not, and a value large enough to be a
-database write while still under the public proxy body cap. Spending the
-document upload quota does not make a long key acceptable, and it must not
-block a short one.
+encrypted. A key that fits under the 64 KiB JSON body cap but is past the
+key-length cap must be rejected with 422 before encrypt_secret runs, and the
+settings row must be unchanged. A body over that cap is rejected earlier with
+413; that also leaves the row unchanged and does not encrypt the value. Both
+apply to a value whose stripped form is short but whose raw form is not.
+Spending the document upload quota does not make a long key acceptable, and it
+must not block a short one.
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
@@ -20,10 +22,12 @@ pytestmark = [pytest.mark.unit]
 
 # Inclusive bound a fix must still accept. Real provider keys fit in this.
 ACCEPTED_KEY_CHARS = 256
-# Already past a few hundred characters.
+# Past the key-length cap, still under the 64 KiB JSON body cap.
 REJECTED_KEY_CHARS = 1000
-# Large database write, still under nginx client_max_body_size 55m.
+# Larger than the 64 KiB JSON body cap. The body is refused with 413
+# before the key-length check. Still under the document-upload proxy cap.
 LARGE_KEY_CHARS = 1_000_000
+JSON_BODY_CAP = 65_536
 
 PROVIDER_FIELDS = ("openai_api_key", "xai_api_key", "anthropic_api_key")
 COLUMNS = {
@@ -31,6 +35,10 @@ COLUMNS = {
     "xai_api_key": "xai_key_enc",
     "anthropic_api_key": "anthropic_key_enc",
 }
+
+
+def _body_size(payload: dict) -> int:
+    return len(json.dumps(payload).encode())
 
 
 def _email() -> str:
@@ -87,10 +95,12 @@ def _watch_encrypt(monkeypatch) -> list[int]:
     return lengths
 
 
-def _assert_refused(response, before, after, lengths: list[int]) -> None:
+def _assert_refused(
+    response, before, after, lengths: list[int], *, expected_status: int
+) -> None:
     problems: list[str] = []
-    if response.status_code != 422:
-        problems.append(f"status {response.status_code}")
+    if response.status_code != expected_status:
+        problems.append(f"status {response.status_code}, expected {expected_status}")
     if before != after:
         problems.append(f"row changed from {_lengths(before)} to {_lengths(after)}")
     oversized = [length for length in lengths if length > ACCEPTED_KEY_CHARS]
@@ -126,11 +136,10 @@ def test_provider_key_past_a_few_hundred_characters_is_not_stored(
     user_id = _register(client)
     lengths = _watch_encrypt(monkeypatch)
     before = _snapshot(user_id)
-    response = client.put(
-        "/api/settings/llm",
-        json={field: _placeholder(REJECTED_KEY_CHARS)},
-    )
-    _assert_refused(response, before, _snapshot(user_id), lengths)
+    payload = {field: _placeholder(REJECTED_KEY_CHARS)}
+    assert _body_size(payload) <= JSON_BODY_CAP
+    response = client.put("/api/settings/llm", json=payload)
+    _assert_refused(response, before, _snapshot(user_id), lengths, expected_status=422)
 
 
 @pytest.mark.parametrize("field", PROVIDER_FIELDS)
@@ -140,27 +149,50 @@ def test_megabyte_provider_key_under_the_proxy_body_cap_is_not_stored(
     user_id = _register(client)
     lengths = _watch_encrypt(monkeypatch)
     before = _snapshot(user_id)
-    response = client.put(
-        "/api/settings/llm",
-        json={field: _placeholder(LARGE_KEY_CHARS)},
-    )
-    _assert_refused(response, before, _snapshot(user_id), lengths)
+    payload = {field: _placeholder(LARGE_KEY_CHARS)}
+    assert _body_size(payload) > JSON_BODY_CAP
+    response = client.put("/api/settings/llm", json=payload)
+    _assert_refused(response, before, _snapshot(user_id), lengths, expected_status=413)
+
+
+@pytest.mark.parametrize("field", PROVIDER_FIELDS)
+def test_trailing_whitespace_past_the_key_cap_is_not_stored(
+    client, monkeypatch, field: str
+) -> None:
+    """Length is the raw string. strip() only decides whether the value is empty.
+
+    This body stays under the 64 KiB JSON cap, so the key-length check is what
+    refuses it.
+    """
+    raw = _placeholder(ACCEPTED_KEY_CHARS) + (" " * (REJECTED_KEY_CHARS - ACCEPTED_KEY_CHARS))
+    assert len(raw.strip()) == ACCEPTED_KEY_CHARS
+    assert ACCEPTED_KEY_CHARS < len(raw) <= REJECTED_KEY_CHARS
+    payload = {field: raw}
+    assert _body_size(payload) <= JSON_BODY_CAP
+
+    user_id = _register(client)
+    lengths = _watch_encrypt(monkeypatch)
+    before = _snapshot(user_id)
+    response = client.put("/api/settings/llm", json=payload)
+    _assert_refused(response, before, _snapshot(user_id), lengths, expected_status=422)
 
 
 @pytest.mark.parametrize("field", PROVIDER_FIELDS)
 def test_trailing_whitespace_cannot_carry_an_oversized_key_into_encryption(
     client, monkeypatch, field: str
 ) -> None:
-    """Length is the raw string. strip() only decides whether the value is empty."""
+    """A megabyte of trailing spaces is refused by the JSON body cap first."""
     raw = _placeholder(ACCEPTED_KEY_CHARS) + (" " * LARGE_KEY_CHARS)
     assert len(raw.strip()) == ACCEPTED_KEY_CHARS
     assert len(raw) > ACCEPTED_KEY_CHARS
+    payload = {field: raw}
+    assert _body_size(payload) > JSON_BODY_CAP
 
     user_id = _register(client)
     lengths = _watch_encrypt(monkeypatch)
     before = _snapshot(user_id)
-    response = client.put("/api/settings/llm", json={field: raw})
-    _assert_refused(response, before, _snapshot(user_id), lengths)
+    response = client.put("/api/settings/llm", json=payload)
+    _assert_refused(response, before, _snapshot(user_id), lengths, expected_status=413)
 
 
 def test_one_oversized_key_does_not_commit_the_other_fields(client, monkeypatch) -> None:
@@ -175,16 +207,15 @@ def test_one_oversized_key_does_not_commit_the_other_fields(client, monkeypatch)
     assert saved.status_code == 200, saved.text
     before = _snapshot(user_id)
     lengths = _watch_encrypt(monkeypatch)
-    response = client.put(
-        "/api/settings/llm",
-        json={
-            "openai_api_key": _placeholder(32),
-            "xai_api_key": _placeholder(LARGE_KEY_CHARS),
-            "anthropic_api_key": _placeholder(32),
-            "chat_provider": "openai",
-        },
-    )
-    _assert_refused(response, before, _snapshot(user_id), lengths)
+    payload = {
+        "openai_api_key": _placeholder(32),
+        "xai_api_key": _placeholder(LARGE_KEY_CHARS),
+        "anthropic_api_key": _placeholder(32),
+        "chat_provider": "openai",
+    }
+    assert _body_size(payload) > JSON_BODY_CAP
+    response = client.put("/api/settings/llm", json=payload)
+    _assert_refused(response, before, _snapshot(user_id), lengths, expected_status=413)
 
 
 def test_document_quota_does_not_allow_or_block_provider_keys(client, monkeypatch) -> None:
@@ -222,8 +253,7 @@ def test_document_quota_does_not_allow_or_block_provider_keys(client, monkeypatc
     assert before["openai_key_enc"] is not None
     lengths.clear()
 
-    response = client.put(
-        "/api/settings/llm",
-        json={"xai_api_key": _placeholder(LARGE_KEY_CHARS)},
-    )
-    _assert_refused(response, before, _snapshot(user_id), lengths)
+    payload = {"xai_api_key": _placeholder(LARGE_KEY_CHARS)}
+    assert _body_size(payload) > JSON_BODY_CAP
+    response = client.put("/api/settings/llm", json=payload)
+    _assert_refused(response, before, _snapshot(user_id), lengths, expected_status=413)
