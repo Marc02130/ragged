@@ -1,12 +1,24 @@
+import re
+
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Fragments of the placeholder secrets shipped in the repository (.env.example,
+# deployment guide, former field default). JWT_SECRET also derives the key that
+# seals stored provider keys, so a published value must never boot.
+_PLACEHOLDER_SECRET_MARKERS = ("changeme", "replaceme", "replacewith", "devonly")
+
+
+def is_placeholder_secret(value: str) -> bool:
+    folded = re.sub(r"[^a-z0-9]", "", value.lower())
+    return any(marker in folded for marker in _PLACEHOLDER_SECRET_MARKERS)
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(extra="ignore")
 
     DATABASE_URL: str
-    JWT_SECRET: str = "dev-only-change-me-32-bytes-min!!"
+    JWT_SECRET: str
     JWT_TTL_SECONDS: int = 604800
     COOKIE_NAME: str = "ragged_session"
     COOKIE_SECURE: bool = False
@@ -69,8 +81,13 @@ class Settings(BaseSettings):
         cors = [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
         if "*" in cors:
             raise ValueError("CORS_ORIGINS must not contain *")
-        if len(self.JWT_SECRET) < 32:
+        if len(self.JWT_SECRET.strip()) < 32:
             raise ValueError("JWT_SECRET must be at least 32 characters")
+        if is_placeholder_secret(self.JWT_SECRET):
+            raise ValueError(
+                "JWT_SECRET is a published placeholder; set a long random value "
+                "(e.g. python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+            )
         if self.LLM_BUDGET_WINDOW_SECONDS < 1:
             raise ValueError("LLM_BUDGET_WINDOW_SECONDS must be at least 1")
         if self.INGEST_MAX_CONCURRENT < 1 or self.INGEST_MAX_CONCURRENT_PER_USER < 1:

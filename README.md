@@ -10,7 +10,8 @@ Prerequisites: Docker. A chat API key (OpenAI, [xAI/Grok](https://console.x.ai),
 
 ```bash
 cp .env.example .env
-# set JWT_SECRET (and optionally OPENAI_API_KEY / XAI_API_KEY / ANTHROPIC_API_KEY)
+# set JWT_SECRET to a random value, e.g. python3 -c 'import secrets; print(secrets.token_urlsafe(48))'
+# (and optionally OPENAI_API_KEY / XAI_API_KEY / ANTHROPIC_API_KEY)
 docker compose up --build
 ```
 
@@ -29,7 +30,7 @@ Compose builds `DATABASE_URL` from `POSTGRES_*`. Do not set `DATABASE_URL`, `VIT
 | Variable | Purpose |
 | --- | --- |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Database; Compose interpolates these into `DATABASE_URL` |
-| `JWT_SECRET` | ≥ 32 characters |
+| `JWT_SECRET` | Required, ≥ 32 random characters. Signs sessions and seals stored provider keys; the API refuses to start when it is unset or a published placeholder |
 | `OPENAI_API_KEY` | Optional operator key for OpenAI **chat**, used only by the bootstrapped operator account. Other users paste their own keys in the UI |
 | `XAI_API_KEY` | Optional operator key for Grok chat (operator account only) |
 | `ANTHROPIC_API_KEY` | Optional operator key for Claude chat (operator account only) |
