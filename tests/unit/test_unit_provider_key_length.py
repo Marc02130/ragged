@@ -227,9 +227,10 @@ def test_document_quota_does_not_allow_or_block_provider_keys(client, monkeypatc
     created = client.post("/api/threads", json={"title": "quota"})
     assert created.status_code == 201, created.text
     thread_id = created.json()["id"]
-    with db.SessionLocal() as session:
-        session.add(
-            Document(
+    doc_id = None
+    try:
+        with db.SessionLocal() as session:
+            document = Document(
                 thread_id=uuid.UUID(thread_id),
                 user_id=uuid.UUID(user_id),
                 file_path=f"{user_id}/{thread_id}/quota.txt",
@@ -239,21 +240,33 @@ def test_document_quota_does_not_allow_or_block_provider_keys(client, monkeypatc
                 title="quota.txt",
                 status="ready",
             )
+            session.add(document)
+            session.flush()
+            assert document.id is not None
+            doc_id = document.id
+            session.commit()
+
+        lengths = _watch_encrypt(monkeypatch)
+        short = client.put(
+            "/api/settings/llm",
+            json={"openai_api_key": _placeholder(ACCEPTED_KEY_CHARS), "chat_provider": "openai"},
         )
-        session.commit()
+        assert short.status_code == 200, short.text
+        before = _snapshot(user_id)
+        assert before is not None
+        assert before["openai_key_enc"] is not None
+        lengths.clear()
 
-    lengths = _watch_encrypt(monkeypatch)
-    short = client.put(
-        "/api/settings/llm",
-        json={"openai_api_key": _placeholder(ACCEPTED_KEY_CHARS), "chat_provider": "openai"},
-    )
-    assert short.status_code == 200, short.text
-    before = _snapshot(user_id)
-    assert before is not None
-    assert before["openai_key_enc"] is not None
-    lengths.clear()
-
-    payload = {"xai_api_key": _placeholder(LARGE_KEY_CHARS)}
-    assert _body_size(payload) > JSON_BODY_CAP
-    response = client.put("/api/settings/llm", json=payload)
-    _assert_refused(response, before, _snapshot(user_id), lengths, expected_status=413)
+        payload = {"xai_api_key": _placeholder(LARGE_KEY_CHARS)}
+        assert _body_size(payload) > JSON_BODY_CAP
+        response = client.put("/api/settings/llm", json=payload)
+        _assert_refused(response, before, _snapshot(user_id), lengths, expected_status=413)
+    finally:
+        # The seeded file is the entire per-user quota, which equals the host
+        # ceiling. Drop it so later document tests do not share a full database.
+        if doc_id is not None:
+            with db.SessionLocal() as session:
+                row = session.get(Document, doc_id)
+                if row is not None:
+                    session.delete(row)
+                    session.commit()

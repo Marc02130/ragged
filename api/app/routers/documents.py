@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, 
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, func, select
+from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session
 
 from app import db
@@ -35,6 +36,11 @@ STALE_PROCESSING = timedelta(seconds=600)
 FAST_RESPONSE_SECONDS = 0.2
 KEEPALIVE_SECONDS = 0.5
 DISCONNECT_POLL_SECONDS = 0.1
+# Serializes every reservation and ingest commit on the host, so the global
+# totals read under it stay current until that transaction commits.
+_GLOBAL_STORAGE_LOCK = sql_text(
+    "SELECT pg_advisory_xact_lock(hashtextextended('ragged:global-document-storage', 0))"
+)
 
 
 def _now() -> datetime:
@@ -95,6 +101,46 @@ def _stored_usage(session: Session, thread_id: UUID, user_id: UUID) -> tuple[int
         )
     )
     return thread_count or 0, thread_size or 0, user_size or 0
+
+
+def _lock_global_storage(session: Session) -> None:
+    """Take before any row lock; released by the transaction's commit or rollback."""
+    session.execute(_GLOBAL_STORAGE_LOCK)
+
+
+def _global_upload_usage(session: Session) -> tuple[int, int]:
+    count, size = session.execute(
+        select(func.count(), func.coalesce(func.sum(Document.file_size), 0)).select_from(Document)
+    ).one()
+    return count or 0, size or 0
+
+
+def _embedding_bytes() -> int:
+    return settings.EMBEDDING_DIM * 4
+
+
+def _global_derived_bytes(session: Session) -> int:
+    content_bytes = session.scalar(
+        select(func.coalesce(func.sum(func.octet_length(Document.content)), 0))
+    )
+    chunk_bytes, chunk_count = session.execute(
+        select(
+            func.coalesce(func.sum(func.octet_length(VectorChunk.content)), 0),
+            func.count(),
+        ).select_from(VectorChunk)
+    ).one()
+    return (content_bytes or 0) + (chunk_bytes or 0) + (chunk_count or 0) * _embedding_bytes()
+
+
+def _global_quota_error(session: Session, file_count: int, batch_size: int) -> str | None:
+    global_count, global_size = _global_upload_usage(session)
+    if global_count + file_count > settings.MAX_GLOBAL_FILE_COUNT:
+        return "Global file count quota exceeded"
+    if global_size + batch_size > settings.MAX_GLOBAL_UPLOAD_BYTES:
+        return "Global upload size quota exceeded"
+    if _global_derived_bytes(session) >= settings.MAX_GLOBAL_DERIVED_BYTES:
+        return "Global derived storage quota exceeded"
+    return None
 
 
 def _write_reserved(session: Session, doc_id: UUID, data: bytes) -> bool:
@@ -167,7 +213,10 @@ def _reserve_batch(
     serializes in the same order, across threads. Both locks are held until the
     single commit that records the reservation. Every existing row counts,
     failed included, so a failed ingest keeps its slot until the user deletes it.
+    The host-wide storage lock comes first, so the global totals cannot change
+    between the check and that commit.
     """
+    _lock_global_storage(session)
     locked_user = session.execute(
         select(User).where(User.id == user.id).with_for_update()
     ).scalar_one_or_none()
@@ -191,6 +240,8 @@ def _reserve_batch(
         quota_error = "Thread size quota exceeded"
     elif user_size + batch_size > settings.MAX_TOTAL_SIZE_PER_USER:
         quota_error = "User size quota exceeded"
+    else:
+        quota_error = _global_quota_error(session, len(payloads), batch_size)
     if quota_error is not None:
         session.rollback()
         raise HTTPException(status_code=413, detail=quota_error)
@@ -414,13 +465,22 @@ def _ingest_document(job: IngestJob, doc_id: UUID, user_id: UUID) -> None:
             embeddings_service.embed_texts(to_embed[start : start + batch], user=user)
         )
     job.raise_if_cancelled()
+    derived_size = (
+        len(text.encode("utf-8"))
+        + sum(len(piece.encode("utf-8")) for piece in pieces)
+        + len(pieces) * _embedding_bytes()
+    )
 
     with db.SessionLocal() as session:
+        _lock_global_storage(session)
         doc = session.get(Document, doc_id, with_for_update=True)
         if doc is None or doc.status != "processing":
             session.rollback()
             _discard_file(relative)
             return
+        if _global_derived_bytes(session) + derived_size > settings.MAX_GLOBAL_DERIVED_BYTES:
+            session.rollback()
+            raise ValueError("Global derived storage quota exceeded")
         for index, ((piece, heading), vector) in enumerate(zip(labeled, vectors, strict=True)):
             role = classify.classify_chunk(piece, heading)
             meta: dict = {"role": role}
