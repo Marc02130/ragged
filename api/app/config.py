@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     MAX_TOTAL_SIZE_PER_THREAD: int = 52_428_800
     MAX_TOTAL_SIZE_PER_USER: int = 1_073_741_824
     MAX_UPLOAD_BODY_BYTES: int = 57_671_680
+    # Per API process. Each upload can hold up to MAX_UPLOAD_BODY_BYTES of file data.
+    MAX_CONCURRENT_UPLOADS: int = 4
+    UPLOAD_SLOT_WAIT_SECONDS: float = 10.0
     # Every route except document upload. Must fit an 8000-character message as UTF-8 JSON.
     MAX_JSON_BODY_BYTES: int = 65_536
     # Host-wide ceilings across every account. Raise them to fit the volumes.
