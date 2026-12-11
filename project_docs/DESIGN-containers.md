@@ -239,7 +239,7 @@ flowchart LR
 
 | Service | Image / build | Role | Published ports |
 | --- | --- | --- | --- |
-| `web` | `web/Dockerfile` (multi-stage: Node build → `nginx:1.27-alpine`) | SPA + reverse proxy | **8080:80** (the only public port) |
+| `web` | `web/Dockerfile` (multi-stage: Node build → `nginx:1.30-alpine`) | SPA + reverse proxy | **8080:80** (the only public port) |
 | `api` | `api/Dockerfile` (`python:3.12-slim`, uvicorn) | Auth, CRUD, ingest, RAG | none (Compose network only) |
 | `db` | `pgvector/pgvector:pg16` | Relational data + `VECTOR(1536)` | none |
 
@@ -389,7 +389,7 @@ server {
 
 SPA calls `/api/...` same-origin. CORS middleware is **not** added when `CORS_ORIGINS` is empty (Docker **and** the documented webpack-dev-server proxy loop).
 
-**`web/Dockerfile`:** stage `node:22-alpine` runs `npm ci && npx webpack --mode production` with `NODE_ENV=production`; stage `nginx:1.27-alpine` copies `dist/` (including hashed `/assets/*` and `ragged.png`) and `nginx.conf`. Production image has no `webpack-dev-server`.
+**`web/Dockerfile`:** stage `node:26-alpine` runs `npm ci && npx webpack --mode production` with `NODE_ENV=production`; stage `nginx:1.30-alpine` copies `dist/` (including hashed `/assets/*` and `ragged.png`) and `nginx.conf`. Production image has no `webpack-dev-server`.
 
 **`api/Dockerfile`:** `python:3.12-slim`; `psycopg[binary]` (no `libpq` OS package). No `libmagic` — type checks are header-based. `CMD` is the compose command above.
 

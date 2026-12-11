@@ -144,6 +144,10 @@ def _ask(client, thread_id: str, content: str):
 
 
 def _use_session(client, token: str) -> None:
+    # httpx 0.28+ keeps the cookie from the last Set-Cookie beside a same-named
+    # jar entry, and the request then sends the newer session. Clear first, the
+    # same way session-revocation tests install a copied cookie.
+    client.cookies.clear()
     client.cookies.set(settings.COOKIE_NAME, token)
 
 

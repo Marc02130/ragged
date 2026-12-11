@@ -86,14 +86,12 @@ def _pool_capacity() -> int:
 
 
 @pytest.fixture(scope="module")
-def api_base(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
-    import os
-
+def api_base(postgres_url: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     from app import db
     from app.config import settings
     from app.main import app
 
-    url = os.environ["DATABASE_URL"]
+    url = postgres_url
     _upgrade(url)
     upload_root = tmp_path_factory.mktemp("uploads")
     settings.UPLOAD_ROOT = str(upload_root)
