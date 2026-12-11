@@ -1,6 +1,6 @@
 """Sign-in rate limits must follow the browser, not the TLS proxy in front of nginx.
 
-web/Dockerfile serves the site with nginx:1.27-alpine. web/nginx.conf caps
+web/Dockerfile serves the site with nginx:1.30-alpine. web/nginx.conf caps
 POST /api/auth/login and POST /api/auth/register in one zone, auth_hash, keyed
 by $binary_remote_addr. The deployment docs put Caddy, Traefik, or a cloud load
 balancer in front of published port 8080. These tests place that proxy at
@@ -44,8 +44,8 @@ OUTSIDER_NET = "192.0.2.0/24"
 OUTSIDER_GW = "192.0.2.1"
 OUTSIDER_ADDR = "192.0.2.10"
 FLOOD = 12
-IMAGE_REF = "nginx:1.27-alpine"
-CACHE = Path(os.environ.get("NGINX_ROOT", "/tmp/nginx-1.27.5-alpine"))
+IMAGE_REF = "nginx:1.30-alpine"
+CACHE = Path(os.environ.get("NGINX_ROOT", "/tmp/nginx-1.30.9-alpine"))
 PREFIX = "/srv/ngx"
 CLIENT = Path("/tmp/ragged-auth-rate-client.py")
 
@@ -111,8 +111,8 @@ def _ensure_nginx_root() -> Path:
     if not binary.is_file():
         raise RuntimeError(f"{IMAGE_REF} did not contain {binary}")
     version = _nginx_version(binary)
-    if version != "1.27.5":
-        raise RuntimeError(f"{IMAGE_REF} resolved to nginx/{version}, expected 1.27.5")
+    if version != "1.30.9":
+        raise RuntimeError(f"{IMAGE_REF} resolved to nginx/{version}, expected 1.30.9")
     return CACHE
 
 
