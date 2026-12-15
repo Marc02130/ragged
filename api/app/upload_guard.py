@@ -124,22 +124,30 @@ async def _with_upload_limits(app: ASGIApp, scope: Scope, receive: Receive, send
             held = False
             _slots.release()
 
-    limit = _PartSizeLimit(_content_type(scope), settings.MAX_FILE_SIZE)
-
-    async def limited_receive() -> Message:
-        message = await receive()
-        if message["type"] == "http.request":
-            limit.feed(message.get("body", b""))
-        return message
-
-    # The handler has returned, and dropped the file data, once the response starts.
-    async def releasing_send(message: Message) -> None:
-        if message["type"] == "http.response.start":
-            release()
-        await send(message)
-
+    # A rejected Content-Type (for example a boundary longer than the parser
+    # allows) must not keep the slot. Otherwise a few bad requests fill the cap
+    # until the process restarts.
     try:
+        limit = _PartSizeLimit(_content_type(scope), settings.MAX_FILE_SIZE)
+
+        async def limited_receive() -> Message:
+            message = await receive()
+            if message["type"] == "http.request":
+                limit.feed(message.get("body", b""))
+            return message
+
+        # The handler has returned, and dropped the file data, once the response starts.
+        async def releasing_send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                release()
+            await send(message)
+
         await app(scope, limited_receive, releasing_send)
+    except multipart.exceptions.FormParserError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="There was an error parsing the body",
+        ) from None
     finally:
         release()
 
