@@ -29,8 +29,9 @@ from app.services import files as files_service
 from app.services import ingest_queue
 from app.services.extract import KIND_MIME, UnsupportedFileType
 from app.services.ingest_queue import IngestBatch, IngestCancelled, IngestJob
+from app.upload_guard import UploadLimitedRoute
 
-router = APIRouter(tags=["documents"])
+router = APIRouter(tags=["documents"], route_class=UploadLimitedRoute)
 
 STALE_PROCESSING = timedelta(seconds=600)
 FAST_RESPONSE_SECONDS = 0.2
@@ -285,7 +286,9 @@ def upload_documents(
 
     payloads: list[tuple[str, bytes, str]] = []
     for upload in files:
-        data = upload.file.read()
+        if upload.size is not None and upload.size > settings.MAX_FILE_SIZE:
+            raise HTTPException(status_code=413, detail="File too large")
+        data = upload.file.read(settings.MAX_FILE_SIZE + 1)
         if len(data) > settings.MAX_FILE_SIZE:
             raise HTTPException(status_code=413, detail="File too large")
         try:
