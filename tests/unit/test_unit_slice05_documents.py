@@ -173,7 +173,10 @@ def test_mixed_type_request_is_415_whole(client, tmp_path) -> None:
 
 
 def test_embed_error_marks_failed_not_ready(client, monkeypatch) -> None:
+    from app import db
+    from app.models import Document
     from app.services import embeddings as embeddings_service
+    from sqlalchemy import select
 
     def boom(_texts: list[str], **_k: object) -> list[list[float]]:
         raise RuntimeError("openai down")
@@ -184,8 +187,24 @@ def test_embed_error_marks_failed_not_ready(client, monkeypatch) -> None:
         f"/api/threads/{thread_id}/documents",
         files=[("files", ("notes.pdf", SAMPLE_PDF.read_bytes(), "application/pdf"))],
     )
-    assert response.status_code == 422
-    assert "openai down" in response.json()["detail"].lower()
+    # Ingest that finishes inside FAST_RESPONSE_SECONDS returns 422. A slower
+    # ingest streams the settled document list with HTTP 200 instead.
+    if response.status_code == 422:
+        assert "openai down" in response.json()["detail"].lower()
+    else:
+        assert response.status_code == 200
+        body = response.json()
+        assert len(body) == 1
+        assert body[0]["status"] == "failed"
+        assert "openai down" in (body[0]["error_message"] or "").lower()
+    with db.SessionLocal() as session:
+        row = session.scalar(
+            select(Document).where(Document.thread_id == uuid.UUID(thread_id))
+        )
+        assert row is not None
+        assert row.status == "failed"
+        assert row.chunk_count == 0
+        assert "openai down" in (row.error_message or "").lower()
 
 
 def test_concurrent_quota_does_not_exceed_20(client) -> None:

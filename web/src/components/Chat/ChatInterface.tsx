@@ -96,7 +96,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({ threadId, threadTi
                 <div className="mt-3 pt-3 border-t border-gray-200">
                   <p className="text-xs text-gray-500 mb-2">Sources:</p>
                   {message.sources.slice(0, 3).map((source) => (
-                    <div key={source.chunk_id} className="text-xs bg-gray-50 p-2 rounded mb-1">
+                    <div key={source.chunk_id} className="text-xs bg-gray-50 p-2 rounded-sm mb-1">
                       <div className="text-gray-600">{source.file_name}</div>
                       <div className="text-gray-800 line-clamp-2">{source.content}</div>
                     </div>

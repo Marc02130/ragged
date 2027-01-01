@@ -51,7 +51,7 @@ export const Header: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setSettingsOpen(true)}
-                  className="inline-flex items-center px-3 py-2 border border-gray-300 shadow-sm text-sm rounded-md text-gray-700 bg-white hover:bg-gray-50"
+                  className="inline-flex items-center px-3 py-2 border border-gray-300 shadow-xs text-sm rounded-md text-gray-700 bg-white hover:bg-gray-50"
                 >
                   API keys
                 </button>
@@ -59,7 +59,7 @@ export const Header: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void logout()}
-                  className="inline-flex items-center px-3 py-2 border border-gray-300 shadow-sm text-sm rounded-md text-gray-700 bg-white hover:bg-gray-50"
+                  className="inline-flex items-center px-3 py-2 border border-gray-300 shadow-xs text-sm rounded-md text-gray-700 bg-white hover:bg-gray-50"
                 >
                   Sign out
                 </button>

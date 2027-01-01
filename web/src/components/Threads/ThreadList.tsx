@@ -179,7 +179,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
           <div className="border-t border-gray-200 p-4 bg-gray-50">
             <h3 className="text-sm font-medium text-gray-700 mb-3">Archived Threads</h3>
             {archivedThreads.map((thread) => (
-              <div key={thread.id} className="p-3 bg-white rounded border mb-2">
+              <div key={thread.id} className="p-3 bg-white rounded-sm border mb-2">
                 <h4 className="text-sm font-medium truncate">{thread.title}</h4>
                 <button type="button" onClick={() => void handleRestore(thread)} className="text-xs text-green-600">
                   Restore

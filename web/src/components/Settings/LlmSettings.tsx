@@ -85,7 +85,7 @@ export const LlmSettingsModal: React.FC<Props> = ({ isOpen, onClose, onSaved }) 
   };
 
   return (
-    <div className="fixed inset-0 bg-gray-600 bg-opacity-50 z-50">
+    <div className="fixed inset-0 bg-gray-600/50 z-50">
       <div className="relative top-16 mx-auto p-6 border w-full max-w-lg shadow-lg rounded-md bg-white">
         <h3 className="text-lg font-medium text-gray-900 mb-2">AI providers</h3>
         <p className="text-sm text-gray-600 mb-4">
