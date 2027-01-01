@@ -33,7 +33,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
         : 'bg-blue-600 hover:bg-blue-700';
 
   return (
-    <div className="fixed inset-0 bg-gray-600 bg-opacity-50 z-50">
+    <div className="fixed inset-0 bg-gray-600/50 z-50">
       <div className="relative top-20 mx-auto p-5 border w-96 shadow-lg rounded-md bg-white">
         <h3 className="text-lg font-medium text-gray-900">{title}</h3>
         <p className="mt-2 text-sm text-gray-500">{message}</p>
